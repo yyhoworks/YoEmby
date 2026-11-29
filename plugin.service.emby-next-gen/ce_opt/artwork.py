@@ -18,6 +18,30 @@ _BACKDROP_TYPES = frozenset(("Backdrop", "Banner"))
 _CHAPTER_TYPES = frozenset(("Chapter",))
 
 
+def _resize_params(image_type: str) -> dict[str, int]:
+    if image_type in _BACKDROP_TYPES:
+        width = int(config.get("ce_artwork_backdrop_width", 1920))
+    elif image_type in _CHAPTER_TYPES:
+        width = 480
+    else:
+        width = int(config.get("ce_artwork_poster_width", 800))
+
+    params = {}
+    if width > 0:
+        params["MaxWidth"] = width
+    quality = int(config.get("ce_artwork_quality", 85))
+    if 50 <= quality < 100:
+        params["Quality"] = quality
+    return params
+
+
+def limit_cached_image(params: dict, image_type: str) -> None:
+    """Bound cache downloads while retaining stricter upstream limits and image formats."""
+    if config.is_enabled("ce_artwork_307_opt"):
+        for name, limit in _resize_params(image_type).items():
+            params[name] = min(params.get(name, limit), limit)
+
+
 def build_artwork_redirect_url(
     server_url: str,
     access_token: str,
@@ -43,19 +67,8 @@ def build_artwork_redirect_url(
     if tag_clean and tag_clean.lower() not in ("0", "none", "noimage"):
         params.append(("tag", tag_clean))
 
-    if image_type in _BACKDROP_TYPES:
-        max_w = int(config.get("ce_artwork_backdrop_width", 1920))
-    elif image_type in _CHAPTER_TYPES:
-        max_w = 480
-    else:
-        max_w = int(config.get("ce_artwork_poster_width", 800))
-
-    if max_w > 0:
-        params.append(("maxWidth", str(max_w)))
-
-    quality = int(config.get("ce_artwork_quality", 85))
-    if 50 <= quality < 100:
-        params.append(("quality", str(quality)))
+    for name, limit in _resize_params(image_type).items():
+        params.append((name[0].lower() + name[1:], str(limit)))
 
     return f"{base}?{urlencode(params)}"
 

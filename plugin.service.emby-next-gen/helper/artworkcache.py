@@ -77,7 +77,10 @@ def CacheAllEntries(urls, WorkerName):
                 OverlayText = unquote("-".join(Data[5:]))
                 ImageBinary, _, _ = utils.image_overlay(ImageTag, ServerId, EmbyID, ImageType, ImageIndex, OverlayText)
             else:
-                ImageBinary, _, _ = utils.EmbyServers[ServerId].API.get_Image_Binary(EmbyID, ImageType, ImageIndex, ImageTag, False)
+                # [CE-OPT] Cache new artwork with the same bounds as a direct image request.
+                ImageBinary, _, _ = utils.EmbyServers[ServerId].API.get_Image_Binary(
+                    EmbyID, ImageType, ImageIndex, ImageTag, False, CacheArtwork=True
+                )
 
             Width, Height, ImageFormat = get_image_metadata(ImageBinary, Hash)
             cachedUrl = f"{Hash[0]}/{Hash}.{ImageFormat}"

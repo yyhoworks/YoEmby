@@ -2,6 +2,7 @@ import threading
 import json
 import xbmc
 from helper import utils, queue
+from ce_opt import artwork as ce_artwork  # [CE-OPT] Shared cache image limits
 from database import dbio
 from . import listitem, httpcache
 
@@ -608,7 +609,7 @@ class API:
     def download_file(self, *args):
         self.http.Queues["DOWNLOAD"].put((args,))
 
-    def get_Image_Binary(self, Id, ImageType, ImageIndex, ImageTag, UserImage):
+    def get_Image_Binary(self, Id, ImageType, ImageIndex, ImageTag, UserImage, *, CacheArtwork=False):  # [CE-OPT] Opt-in cache
         Params = {"EnableImageEnhancers": utils.enableCoverArt}
 
         if utils.compressArt:
@@ -650,6 +651,8 @@ class API:
             Params["Format"] = "original"
             _, Header, Payload = self.http.request("GET", f"Users/{Id}/Images/{ImageType}", Params, {}, True, "", None, "")
         else:
+            if CacheArtwork:  # [CE-OPT] Reuse artwork redirect limits for fresh batch cache entries
+                ce_artwork.limit_cached_image(Params, ImageType)
             if ImageTag:
                 Params["tag"] = ImageTag
 
