@@ -8,10 +8,12 @@ Enforces:
 4. Python syntax compilation across plugin, scripts, and tests.
 5. Upstream diff bloat audit against tag 'upstream-12.4.24' (excluding ce_opt/).
 6. Local unittest suite under tests/ (when present).
+7. Per-change upstream Python growth and retirement checks in source and release ZIPs.
 """
 
 from __future__ import annotations
 
+import argparse
 import compileall
 import os
 import re
@@ -20,6 +22,8 @@ import sys
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from change_scope import check_change_scope, check_retired_runtime
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ADDON_DIR = REPO_ROOT / "plugin.service.emby-next-gen"
@@ -189,6 +193,11 @@ def run_unit_tests(errors: list[str]) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--base', help='Compare change scope against this Git ref (default: HEAD)')
+    parser.add_argument('--package', type=Path, help='Check the release ZIP for integrity and retired paths')
+    args = parser.parse_args()
+
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -197,6 +206,11 @@ def main() -> int:
     check_forbidden_files(errors)
     check_python_syntax(errors)
     audit_upstream_diff(warnings)
+    retired = check_retired_runtime(REPO_ROOT, ADDON_DIR, args.package, errors)
+    if args.base is not None or (REPO_ROOT / '.git').exists():
+        check_change_scope(REPO_ROOT, ADDON_DIR, args.base or 'HEAD', retired, errors)
+    else:
+        warnings.append('No Git checkout; skipping change scope audit')
     run_unit_tests(errors)
 
     for warn in warnings:

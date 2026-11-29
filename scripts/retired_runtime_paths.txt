@@ -1,0 +1,3 @@
+# Exact paths relative to the addon directory. See Batch 5.1 in docs/CE_CHANGES.md.
+ce_opt/maintenance_ui.py
+resources/skins/default/1080i/script-emby-ce-maintenance.xml
