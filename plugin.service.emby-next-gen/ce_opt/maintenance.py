@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import config, db_opt, stream_heal, sync_fast, yoemby_health_dashboard
+from . import config, db_opt, stream_heal, stream_meta, sync_fast, yoemby_health_dashboard
 
 _THUMB_HEX_DIRS = frozenset("0123456789abcdef")
 _DEFAULT_ORPHAN_MIN_AGE_SEC = 3600.0
@@ -261,6 +261,7 @@ def collect_health_report(
             bookmarks = cur.execute("SELECT COUNT(*) FROM bookmark").fetchone()[0]
             dv_prof_cnt = 0
             audio_prof_cnt = 0
+            badge_cand_cnt = 0
             if has_avdv:
                 dv_prof_cnt = cur.execute(
                     "SELECT COUNT(*) FROM streamdetails WHERE iStreamType=0 AND IFNULL(strDvProfile,'')!=''"
@@ -268,6 +269,16 @@ def collect_health_report(
                 audio_prof_cnt = cur.execute(
                     "SELECT COUNT(*) FROM streamdetails WHERE iStreamType=1 AND IFNULL(strAudioProfile,'')!=''"
                 ).fetchone()[0]
+                if emby_db_path and os.path.isfile(emby_db_path):
+                    econ = _connect_ro(emby_db_path)
+                    try:
+                        badge_cand_cnt = len(
+                            stream_meta.find_avdvplus_backfill_candidates(econ.cursor(), cur, include_broad=False)
+                        )
+                    finally:
+                        econ.close()
+                else:
+                    badge_cand_cnt = len(stream_meta.find_avdvplus_backfill_file_ids(cur, include_broad=False))
             healable_local = 0
             if missing_kodi_file_ids:
                 kfid_list = list(missing_kodi_file_ids)
@@ -289,6 +300,7 @@ def collect_health_report(
                 "bookmarks_total": bookmarks,
                 "dv_profile_populated": dv_prof_cnt,
                 "audio_profile_populated": audio_prof_cnt,
+                "avdvplus_backfill_candidates": badge_cand_cnt,
             }
         finally:
             con.close()
@@ -331,7 +343,14 @@ def format_health_report(report: dict[str, Any]) -> str:
         f"  Emby 缺流条目 : {edb.get('items_missing_videostreams', 0)} (本机可立即回填 {edb.get('items_healable_local', 0)} 条)",
         f"  电影缺流      : {vdb.get('movies_missing_streams', 0)} / {vdb.get('movies_total', 0)}",
         f"  剧集缺流      : {vdb.get('episodes_missing_streams', 0)} / {vdb.get('episodes_total', 0)}",
-        f"  avdvplus 徽标 : {'支持' if vdb.get('avdvplus_columns') else '未检测到'} (DV Profile: {vdb.get('dv_profile_populated', 0)}, 音频 Profile: {vdb.get('audio_profile_populated', 0)})",
+        f"  avdvplus 徽标 : {'支持' if vdb.get('avdvplus_columns') else '未检测到'} "
+        f"(DV Profile: {vdb.get('dv_profile_populated', 0)}, 音频 Profile: {vdb.get('audio_profile_populated', 0)}"
+        + (
+            f", 待补存量: {vdb.get('avdvplus_backfill_candidates', 0)}"
+            if vdb.get("avdvplus_backfill_candidates", 0) > 0
+            else ""
+        )
+        + ")",
         f"  书签表行数    : {vdb.get('bookmarks_total', 0)}",
         "",
         "[3] 本次会话优化统计",
@@ -455,12 +474,15 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
     avdv = bool(vdb.get("avdvplus_columns", False))
     dv_cnt = int(vdb.get("dv_profile_populated", 0))
     audio_cnt = int(vdb.get("audio_profile_populated", 0))
+    badge_cand = int(vdb.get("avdvplus_backfill_candidates", 0))
+    has_badge_backfill = ce_enabled and avdv and badge_cand > 0
 
     has_rollback = rb_files > 0 or rb_b > 0
     optimizable = (
         (1 if healable > 0 else 0)
         + (1 if has_rollback else 0)
         + (1 if has_orphan_thumbs else 0)
+        + (1 if has_badge_backfill else 0)
         + (1 if idx_exp > 0 and idx_cur < idx_exp else 0)
     )
 
@@ -541,11 +563,22 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
         missing_card_pct = 100
         missing_action_id = ""
         missing_action_label = ""
-    opt_detail = (
-        f"策略：{policy_zh} · avdvplus {'就绪' if avdv else '未检测'} (DV {dv_cnt} / 音频 {audio_cnt})"
-        if vdb
-        else f"多版本选源策略：{policy_zh}"
-    )
+    if has_badge_backfill:
+        opt_detail = f"待补存量徽标 {badge_cand:,} 条 · 已有 DV {dv_cnt} / 音频 {audio_cnt}"
+        opt_badge = f"待补 {badge_cand}"
+        opt_tone = "warn"
+        opt_action_id = "backfill_avdvplus_badges"
+        opt_action_label = "按确定：一键增量补全存量徽标 ›"
+    else:
+        opt_detail = (
+            f"策略：{policy_zh} · avdvplus {'就绪' if avdv else '未检测'} (DV {dv_cnt} / 音频 {audio_cnt})"
+            if vdb
+            else f"多版本选源策略：{policy_zh}"
+        )
+        opt_badge = "运行中" if ce_enabled else "未开启"
+        opt_tone = "ok" if ce_enabled else "warn"
+        opt_action_id = "backfill_avdvplus_badges" if (ce_enabled and avdv) else ""
+        opt_action_label = "按确定：深度扫描存量徽标 ›" if (ce_enabled and avdv) else ""
 
     library_cards = [
         {
@@ -580,9 +613,11 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
             "title": "CoreELEC 优化与徽标",
             "value": "开启" if ce_enabled else "已关闭",
             "detail": opt_detail,
-            "badge": "运行中" if ce_enabled else "未开启",
-            "tone": "ok" if ce_enabled else "warn",
-            "percent": 100 if ce_enabled else 10,
+            "badge": opt_badge,
+            "tone": opt_tone,
+            "percent": 75 if has_badge_backfill else (100 if ce_enabled else 10),
+            "action_id": opt_action_id,
+            "action_label": opt_action_label,
         },
     ]
 
@@ -639,8 +674,19 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
             "action_label": "按确定：立即清理备份 ›",
         }
 
-    action_cards = [
-        {
+    if healable == 0 and has_badge_backfill:
+        maint_card_1 = {
+            "title": "维护 1 · 增量补全 avdvplus 徽标",
+            "value": f"待补 {badge_cand:,} 条",
+            "detail": f"原地补写老库 DV / Atmos / DTS:X 徽标 · 无需全库重扫",
+            "badge": "推荐执行",
+            "tone": "warn",
+            "percent": 70,
+            "action_id": "backfill_avdvplus_badges",
+            "action_label": "按确定：一键增量补全存量徽标 ›",
+        }
+    else:
+        maint_card_1 = {
             "title": "维护 1 · 批量补齐 STRM 缺流",
             "value": heal_card_value,
             "detail": heal_card_detail,
@@ -649,7 +695,10 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
             "percent": heal_card_pct,
             "action_id": "fix_missing_streams",
             "action_label": heal_card_action_label,
-        },
+        }
+
+    action_cards = [
+        maint_card_1,
         cleanup_card,
         {
             "title": "维护 3 · 核对 / 补建增量索引",
@@ -784,6 +833,108 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
                 prog.close()
             dlg.ok("YoEmby 清理完成", f"已清理 {deleted:,} 个孤儿缩略图，释放 {_fmt_mb(freed)}。")
 
+    def _run_backfill_avdvplus_badges() -> None:
+        if not server_id or server_id not in getattr(utils_mod, "EmbyServers", {}):
+            dlg.ok("YoEmby 维护", "未连接 Emby 服务器，请先在「连接」页登录后重试。")
+            return
+        if not config.is_enabled("ce_avdvplus_badges"):
+            dlg.ok("YoEmby 维护", "「avdvplus 徽标」功能当前未开启，请在「YoEmby 优化」中启用后重试。")
+            return
+
+        vid_ro = None
+        emby_ro = None
+        candidates: list[tuple[str, int]] = []
+        broad_mode = False
+        try:
+            vid_ro = dbio_mod.DBOpenRO("video", "ce_avdv_scan")
+            if not stream_meta.has_avdvplus_streamdetails_columns(vid_ro.cursor):
+                dlg.ok("YoEmby 维护", "当前 Kodi 视频数据库未检测到 avdvplus 扩展列，无需补全。")
+                return
+            emby_ro = dbio_mod.DBOpenRO(server_id, "ce_avdv_scan")
+            candidates = stream_meta.find_avdvplus_backfill_candidates(
+                emby_ro.cursor, vid_ro.cursor, include_broad=False
+            )
+            if not candidates:
+                broad_candidates = stream_meta.find_avdvplus_backfill_candidates(
+                    emby_ro.cursor, vid_ro.cursor, include_broad=True
+                )
+                if not broad_candidates:
+                    dlg.ok("YoEmby 维护", "所有存量影片的 avdvplus 徽标均已完整，无需补全。")
+                    return
+                if not dlg.yesno(
+                    "YoEmby 深度扫描徽标",
+                    f"必缺杜比视界/无损音轨徽标为 0 条。\n"
+                    f"检测到 {len(broad_candidates):,} 条普通 HDR/EAC3/AAC 存量条目，是否深度扫描以查漏 HDR10+ / EAC3 Atmos？",
+                ):
+                    return
+                candidates = broad_candidates
+                broad_mode = True
+        finally:
+            if vid_ro is not None:
+                dbio_mod.DBCloseRO("video", "ce_avdv_scan")
+            if emby_ro is not None:
+                dbio_mod.DBCloseRO(server_id, "ce_avdv_scan")
+
+        if not broad_mode:
+            if not dlg.yesno(
+                "YoEmby 增量补全徽标",
+                f"检测到 {len(candidates):,} 条老库影片缺少 avdvplus 扩展徽标（DV Profile / Atmos / DTS:X）。\n"
+                "将直接从 Emby 轻量拉取流信息并原地更新，不重扫全库、不丢观看记录。是否立即执行？",
+            ):
+                return
+
+        emby_server = utils_mod.EmbyServers[server_id]
+
+        def _fetch_batch(ids: list[str]) -> list[dict[str, Any]]:
+            params = {
+                "Ids": ",".join(ids),
+                "Fields": "MediaSources,MediaStreams",
+                "EnableUserData": False,
+                "EnableImages": False,
+            }
+            _, _, payload = emby_server.API.http.request("GET", "Items", params, {}, False, "", None, "")
+            if isinstance(payload, dict) and isinstance(payload.get("Items"), list):
+                return payload["Items"]
+            return []
+
+        def _apply_batch(matched: list[tuple[int, dict[str, Any]]]) -> int:
+            sqls: dict[str, Any] = {}
+            updated_chunk = 0
+            try:
+                dbio_mod.DBOpenRW("video", "ce_avdv_backfill", sqls)
+                video_sql = sqls.get("video")
+                if video_sql is not None:
+                    for kodi_file_id, item in matched:
+                        if stream_meta.apply_avdvplus_badges_from_item(video_sql.cursor, kodi_file_id, item):
+                            updated_chunk += 1
+            finally:
+                if sqls.get("video") is not None:
+                    dbio_mod.DBCloseRW("video", "ce_avdv_backfill", sqls)
+            return updated_chunk
+
+        prog = xbmcgui.DialogProgressBG()
+        prog.create("YoEmby", f"正在增量补全 avdvplus 徽标（0 / {len(candidates)}）…")
+        try:
+            def _on_progress(done: int, total: int, upd: int) -> bool:
+                pct = min(100, int(done * 100 / max(1, total)))
+                prog.update(pct, "YoEmby", f"补全 avdvplus 徽标：{done} / {total}（已更新 {upd}）")
+                return not getattr(utils_mod, "SystemShutdown", False)
+
+            res = stream_meta.backfill_avdvplus_badges(
+                candidates,
+                fetch_items_fn=_fetch_batch,
+                apply_batch_fn=_apply_batch,
+                batch_size=100,
+                progress_cb=_on_progress,
+            )
+        finally:
+            prog.close()
+
+        dlg.ok(
+            "YoEmby 徽标补全完成",
+            f"共扫描 {res['processed']:,} 条存量条目，成功补齐 {res['updated']:,} 条 avdvplus 扩展徽标。",
+        )
+
     def _run_rebuild_index() -> None:
         if not server_id:
             dlg.ok("YoEmby 维护", "未连接 Emby 服务器，请先在「连接」页登录后重试。")
@@ -813,6 +964,7 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
                 "fix_missing_streams": _run_fix_missing_streams,
                 "clean_rollback": _run_clean_rollback,
                 "clean_orphan_thumbs": _run_clean_orphan_thumbs,
+                "backfill_avdvplus_badges": _run_backfill_avdvplus_badges,
                 "rebuild_index": _run_rebuild_index,
                 "refresh": _collect_bundle,
             },

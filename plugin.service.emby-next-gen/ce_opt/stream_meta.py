@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from . import config
 
@@ -262,3 +262,192 @@ def write_avdvplus_streamdetails(
             rows,
         )
     return True
+
+
+_BACKFILL_STRICT_AUDIO_CODECS = ("truehd", "dtshd_ma", "dtshd_hra")
+_BACKFILL_BROAD_AUDIO_CODECS = ("truehd", "dtshd_ma", "dtshd_hra", "eac3", "dca", "dts", "aac")
+
+
+def find_avdvplus_backfill_file_ids(video_cur: Any, include_broad: bool = False) -> list[int]:
+    """Find Kodi `idFile` values in `streamdetails` missing avdvplus extended badge columns.
+
+    By default (`include_broad=False`) uses strict zero-false-positive criteria:
+    - Dolby Vision video tracks with empty `strDvProfile`
+    - TrueHD / DTS-HD MA / DTS-HD HRA audio tracks with empty `strAudioProfile`
+    When `include_broad=True`, also includes HDR10 (potential HDR10+) and EAC3/DTS/AAC tracks.
+    """
+    if not has_avdvplus_streamdetails_columns(video_cur):
+        return []
+
+    if include_broad:
+        audio_ph = ",".join("?" for _ in _BACKFILL_BROAD_AUDIO_CODECS)
+        sql = (
+            "SELECT DISTINCT idFile FROM streamdetails WHERE "
+            "(iStreamType = 0 AND LOWER(IFNULL(strHdrType, '')) IN ('dolbyvision', 'hdr10', 'hlg') "
+            " AND IFNULL(strDvProfile, '') = '' AND IFNULL(strHdrTypeAlt, '') = '') "
+            f"OR (iStreamType = 1 AND LOWER(IFNULL(strAudioCodec, '')) IN ({audio_ph}) "
+            " AND IFNULL(strAudioProfile, '') = '')"
+        )
+        rows = video_cur.execute(sql, _BACKFILL_BROAD_AUDIO_CODECS).fetchall()
+    else:
+        audio_ph = ",".join("?" for _ in _BACKFILL_STRICT_AUDIO_CODECS)
+        sql = (
+            "SELECT DISTINCT idFile FROM streamdetails WHERE "
+            "(iStreamType = 0 AND LOWER(IFNULL(strHdrType, '')) = 'dolbyvision' "
+            " AND IFNULL(strDvProfile, '') = '') "
+            f"OR (iStreamType = 1 AND LOWER(IFNULL(strAudioCodec, '')) IN ({audio_ph}) "
+            " AND IFNULL(strAudioProfile, '') = '')"
+        )
+        rows = video_cur.execute(sql, _BACKFILL_STRICT_AUDIO_CODECS).fetchall()
+
+    return [int(r[0]) for r in rows if r and r[0] is not None]
+
+
+def find_avdvplus_backfill_candidates(
+    emby_cur: Any,
+    video_cur: Any,
+    include_broad: bool = False,
+) -> list[tuple[str, int]]:
+    """Map missing-badge Kodi `idFile` rows back to `(EmbyId, KodiFileId)` pairs."""
+    file_ids = find_avdvplus_backfill_file_ids(video_cur, include_broad=include_broad)
+    if not file_ids:
+        return []
+
+    found: dict[int, str] = {}
+    for table in ("Movie", "Episode", "Video"):
+        for i in range(0, len(file_ids), 500):
+            chunk = file_ids[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            try:
+                rows = emby_cur.execute(
+                    f"SELECT EmbyId, KodiFileId FROM {table} WHERE KodiFileId IN ({ph})",
+                    chunk,
+                ).fetchall()
+            except Exception:
+                continue
+            for emby_id, kodi_file_id in rows:
+                if emby_id and kodi_file_id:
+                    found.setdefault(int(kodi_file_id), str(emby_id))
+
+    return [(found[fid], fid) for fid in file_ids if fid in found]
+
+
+def _extract_item_media_streams(emby_item: dict[str, Any]) -> list[dict[str, Any]]:
+    sources = emby_item.get("MediaSources")
+    if isinstance(sources, list):
+        for src in sources:
+            if isinstance(src, dict):
+                streams = src.get("MediaStreams")
+                if isinstance(streams, list) and streams:
+                    return [s for s in streams if isinstance(s, dict)]
+    streams = emby_item.get("MediaStreams")
+    if isinstance(streams, list):
+        return [s for s in streams if isinstance(s, dict)]
+    return []
+
+
+def apply_avdvplus_badges_from_item(
+    video_cur: Any,
+    kodi_file_id: int,
+    emby_item: dict[str, Any],
+) -> bool:
+    """Update `strHdrType`/`strHdrTypeAlt`/`strDvProfile`/`strAudioProfile` in-place for `kodi_file_id`."""
+    if not config.is_enabled("ce_avdvplus_badges"):
+        return False
+    if not has_avdvplus_streamdetails_columns(video_cur):
+        return False
+
+    raw_streams = _extract_item_media_streams(emby_item)
+    if not raw_streams:
+        return False
+
+    raw_videos = [s for s in raw_streams if str(s.get("Type") or "").lower() == "video"]
+    raw_audios = [s for s in raw_streams if str(s.get("Type") or "").lower() == "audio"]
+
+    existing_rows = video_cur.execute(
+        "SELECT rowid, iStreamType, strHdrType, strHdrTypeAlt, strDvProfile, strAudioCodec, strAudioProfile "
+        "FROM streamdetails WHERE idFile = ? ORDER BY rowid ASC",
+        (kodi_file_id,),
+    ).fetchall()
+    if not existing_rows:
+        return False
+
+    v_idx = 0
+    a_idx = 0
+    changed = False
+
+    for rowid, stype, cur_hdr, cur_alt, cur_dv, cur_acodec, cur_aprof in existing_rows:
+        if stype == 0 and v_idx < len(raw_videos):
+            enriched = enrich_video_stream(raw_videos[v_idx], {"hdrtype": cur_hdr or ""})
+            v_idx += 1
+            new_hdr = enriched.get("hdrtype") or cur_hdr
+            new_alt = enriched.get("ce_hdr_alt") or cur_alt
+            new_dv = enriched.get("ce_dv_profile") or cur_dv
+            if (new_hdr or "") != (cur_hdr or "") or (new_alt or "") != (cur_alt or "") or (new_dv or "") != (cur_dv or ""):
+                video_cur.execute(
+                    "UPDATE streamdetails SET strHdrType = ?, strHdrTypeAlt = ?, strDvProfile = ? WHERE rowid = ?",
+                    (new_hdr or None, new_alt or None, new_dv or None, rowid),
+                )
+                changed = True
+        elif stype == 1 and a_idx < len(raw_audios):
+            raw_a = raw_audios[a_idx]
+            a_idx += 1
+            codec_hint = cur_acodec or str(raw_a.get("Codec") or "").lower()
+            enriched = enrich_audio_stream(raw_a, {"codec": codec_hint})
+            new_aprof = enriched.get("ce_audio_profile") or cur_aprof
+            if (new_aprof or "") != (cur_aprof or ""):
+                video_cur.execute(
+                    "UPDATE streamdetails SET strAudioProfile = ? WHERE rowid = ?",
+                    (new_aprof or None, rowid),
+                )
+                changed = True
+
+    return changed
+
+
+def backfill_avdvplus_badges(
+    candidates: Sequence[tuple[str, int]],
+    fetch_items_fn: Callable[[list[str]], list[dict[str, Any]]],
+    apply_batch_fn: Callable[[list[tuple[int, dict[str, Any]]]], int],
+    batch_size: int = 100,
+    progress_cb: Callable[[int, int, int], bool | None] | None = None,
+) -> dict[str, int]:
+    """Incrementally fetch Emby stream metadata in batches and apply badges without holding DB locks over HTTP."""
+    total = len(candidates)
+    if total == 0:
+        return {"candidates": 0, "processed": 0, "updated": 0, "cancelled": 0}
+
+    step = max(1, int(batch_size))
+    processed = 0
+    updated = 0
+    cancelled = 0
+
+    for i in range(0, total, step):
+        chunk = candidates[i : i + step]
+        id_to_file = {str(eid): int(fid) for eid, fid in chunk}
+        items = fetch_items_fn(list(id_to_file.keys())) or []
+        matched_batch: list[tuple[int, dict[str, Any]]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            eid = str(item.get("Id") or "")
+            fid = id_to_file.get(eid)
+            if fid is not None:
+                matched_batch.append((fid, item))
+
+        if matched_batch:
+            updated += int(apply_batch_fn(matched_batch))
+
+        processed += len(chunk)
+        if progress_cb is not None:
+            cont = progress_cb(processed, total, updated)
+            if cont is False:
+                cancelled = 1
+                break
+
+    return {
+        "candidates": total,
+        "processed": processed,
+        "updated": updated,
+        "cancelled": cancelled,
+    }
