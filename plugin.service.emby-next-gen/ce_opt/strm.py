@@ -8,10 +8,16 @@ Handles:
 
 from __future__ import annotations
 
+import re
 from typing import Any, Sequence
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from . import config, safety
+
+_DV_RE = re.compile(r"(?:(?<![a-z0-9])dv(?![a-z0-9])|dovi|dolby[\s._-]*vision)", re.IGNORECASE)
+_HDR10PLUS_RE = re.compile(r"(?:hdr10\+|hdr10plus|hdr10[\s._-]*plus)", re.IGNORECASE)
+_HDR_RE = re.compile(r"(?<![a-z0-9])(hdr10|hdr|hlg)(?![a-z0-9])", re.IGNORECASE)
+_REMUX_RE = re.compile(r"(?<![a-z0-9])(remux|bdmv|bluray[\s._-]*disc|uhd[\s._-]*bd)(?![a-z0-9])", re.IGNORECASE)
 
 
 def is_local_path(path: str) -> bool:
@@ -116,13 +122,52 @@ def prepare_redirect_location(raw_url: str) -> str:
         return url
 
 
-def _score_source(path: str, name: str, width: int, bitrate: int, size: int, policy: str) -> tuple[int, int, int, int]:
-    eff_width = width if width > 0 else safety.infer_width_from_text(f"{name} {path}")
+def infer_hdr_rank(text: str, video_stream: dict[str, Any] | None = None) -> int:
+    """Rank dynamic range quality for avdvplus playback: DV(4) > HDR10+(3) > HDR/HLG(2) > SDR(0)."""
+    parts = [text or ""]
+    if isinstance(video_stream, dict):
+        for k in ("VideoRangeType", "ExtendedVideoType", "VideoRange", "DisplayTitle", "Title", "Codec"):
+            val = video_stream.get(k)
+            if val:
+                parts.append(str(val))
+    blob = " ".join(parts)
+    if _DV_RE.search(blob):
+        return 4
+    if _HDR10PLUS_RE.search(blob):
+        return 3
+    if _HDR_RE.search(blob):
+        return 2
+    return 0
+
+
+def infer_remux_rank(text: str) -> int:
+    """Return 1 if version title/path indicates a lossless REMUX or disc rip."""
+    return 1 if _REMUX_RE.search(text or "") else 0
+
+
+def _score_source(
+    path: str,
+    name: str,
+    width: int,
+    bitrate: int,
+    size: int,
+    policy: str,
+    video_stream: dict[str, Any] | None = None,
+) -> tuple[int, int, int, int, int, int]:
+    blob = f"{name} {path}"
+    eff_width = width if width > 0 else safety.infer_width_from_text(blob)
     local_flag = 1 if is_local_path(path) else 0
+    if config.is_enabled("ce_avdvplus_badges"):
+        hdr_rank = infer_hdr_rank(blob, video_stream)
+        remux_rank = infer_remux_rank(blob)
+    else:
+        hdr_rank = 0
+        remux_rank = 0
+
     if policy == "prefer_local":
-        return (local_flag, eff_width, bitrate, size)
+        return (local_flag, eff_width, hdr_rank, remux_rank, bitrate, size)
     # prefer_resolution
-    return (eff_width, local_flag, bitrate, size)
+    return (eff_width, hdr_rank, local_flag, remux_rank, bitrate, size)
 
 
 def select_best_mediasource_webservice(media_sources: Sequence[Any]) -> int:
@@ -132,7 +177,7 @@ def select_best_mediasource_webservice(media_sources: Sequence[Any]) -> int:
         return safety.safe_highest_resolution_index_webservice(media_sources)
 
     best_idx = 0
-    best_score = (-1, -1, -1, -1)
+    best_score = (-1, -1, -1, -1, -1, -1)
     for idx, source in enumerate(media_sources):
         info = source[0] if len(source) > 0 and isinstance(source[0], dict) else {}
         vstreams = source[1] if len(source) > 1 and source[1] else []
@@ -144,6 +189,7 @@ def select_best_mediasource_webservice(media_sources: Sequence[Any]) -> int:
             bitrate=safety.safe_int(v0.get("BitRate"), 0),
             size=safety.safe_int(info.get("Size"), 0),
             policy=policy,
+            video_stream=v0,
         )
         if score > best_score:
             best_score = score
@@ -158,7 +204,7 @@ def select_best_mediasource_native(media_sources: Sequence[Any], video_streams: 
         return safety.safe_highest_resolution_index_native(media_sources, video_streams)
 
     best_idx = 0
-    best_score = (-1, -1, -1, -1)
+    best_score = (-1, -1, -1, -1, -1, -1)
     for idx, source in enumerate(media_sources):
         path = str(source[2] or "") if len(source) > 2 else ""
         name = str(source[3] or "") if len(source) > 3 else ""
@@ -192,19 +238,35 @@ def should_prefer_movie_version(
 
     if policy == "upstream":
         return cand_w > cur_w
-    if policy == "prefer_local":
-        cand_local = 1 if is_local_path(cand_path) else 0
-        cur_local = 1 if is_local_path(cur_path) else 0
-        return (cand_local, cand_w) > (cur_local, cur_w)
-    # prefer_resolution
+
     cand_local = 1 if is_local_path(cand_path) else 0
     cur_local = 1 if is_local_path(cur_path) else 0
-    return (cand_w, cand_local) > (cur_w, cur_local)
+    if config.is_enabled("ce_avdvplus_badges"):
+        cand_hdr = infer_hdr_rank(cand_path)
+        cur_hdr = infer_hdr_rank(cur_path)
+        cand_remux = infer_remux_rank(cand_path)
+        cur_remux = infer_remux_rank(cur_path)
+    else:
+        cand_hdr = cur_hdr = cand_remux = cur_remux = 0
+
+    if policy == "prefer_local":
+        return (cand_local, cand_w, cand_hdr, cand_remux) > (cur_local, cur_w, cur_hdr, cur_remux)
+    # prefer_resolution
+    return (cand_w, cand_hdr, cand_local, cand_remux) > (cur_w, cur_hdr, cur_local, cur_remux)
 
 
 def format_version_label(name: str, size_text: str, path: str) -> str:
-    """Format a clear multiversion selection label indicating local SMB vs cloud STRM."""
+    """Format a clear multiversion selection label indicating local SMB vs cloud STRM & HDR tier."""
     if not config.get("ce_enabled", True):
         return f"{name} - {size_text} - {path}"
     tag = "[SMB]" if is_local_path(path) else "[STRM]"
-    return f"{tag} {name} - {size_text} - {path}"
+    hdr_badge = ""
+    if config.is_enabled("ce_avdvplus_badges"):
+        rank = infer_hdr_rank(f"{name} {path}")
+        if rank == 4:
+            hdr_badge = "[DV] "
+        elif rank == 3:
+            hdr_badge = "[HDR10+] "
+        elif rank == 2:
+            hdr_badge = "[HDR] "
+    return f"{tag} {hdr_badge}{name} - {size_text} - {path}"

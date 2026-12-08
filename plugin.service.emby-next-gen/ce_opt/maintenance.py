@@ -10,6 +10,7 @@ import os
 import shutil
 import sqlite3
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,99 @@ def _fmt_mb(num_bytes: int) -> str:
 
 def _connect_ro(path: str | Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+
+def _safe_int_text(text: str | None) -> int | None:
+    if text is None:
+        return None
+    try:
+        return int(float(str(text).strip()))
+    except (TypeError, ValueError):
+        return None
+
+
+def inspect_kodi_playback_tuning(
+    advancedsettings_path: str | Path = "",
+    guisettings_path: str | Path = "",
+) -> dict[str, Any]:
+    """Read-only inspection of Kodi STRM network timeout and filecache settings.
+
+    Strictly read-only (never modifies user configuration). Reports actionable hints
+    when `curlclienttimeout` is too short for cloud STRM 302 redirects or `filecache`
+    is overly conservative / disabled for high-bitrate 4K playback on CoreELEC.
+    """
+    result: dict[str, Any] = {
+        "detected": False,
+        "curl_timeout": None,
+        "curl_lowspeed_time": None,
+        "cache_mb": None,
+        "buffer_mode": None,
+        "read_factor": None,
+        "warnings": [],
+        "recommendations": [],
+    }
+
+    if advancedsettings_path and os.path.isfile(advancedsettings_path):
+        try:
+            root = ET.parse(advancedsettings_path).getroot()
+            result["detected"] = True
+            net = root.find("network")
+            if net is not None:
+                result["curl_timeout"] = _safe_int_text(net.findtext("curlclienttimeout"))
+                result["curl_lowspeed_time"] = _safe_int_text(net.findtext("curllowspeedtime"))
+            cache_el = root.find("cache")
+            if cache_el is not None:
+                raw_bytes = _safe_int_text(cache_el.findtext("memorysize"))
+                if raw_bytes is not None and raw_bytes > 0:
+                    result["cache_mb"] = max(1, round(raw_bytes / (1024 * 1024)))
+                elif raw_bytes == 0:
+                    result["cache_mb"] = 0
+                bmode = _safe_int_text(cache_el.findtext("buffermode"))
+                if bmode is not None:
+                    result["buffer_mode"] = bmode
+        except Exception:
+            pass
+
+    if guisettings_path and os.path.isfile(guisettings_path):
+        try:
+            root = ET.parse(guisettings_path).getroot()
+            result["detected"] = True
+            for el in root.findall(".//setting"):
+                sid = el.attrib.get("id", "")
+                if sid == "filecache.memorysize":
+                    val = _safe_int_text(el.text)
+                    if val is not None:
+                        result["cache_mb"] = val
+                elif sid == "filecache.buffermode":
+                    val = _safe_int_text(el.text)
+                    if val is not None:
+                        result["buffer_mode"] = val
+                elif sid == "filecache.readfactor":
+                    val = _safe_int_text(el.text)
+                    if val is not None:
+                        result["read_factor"] = val
+        except Exception:
+            pass
+
+    warnings: list[str] = []
+    recs: list[str] = []
+    curl_t = result["curl_timeout"]
+    cache_mb = result["cache_mb"]
+    bmode = result["buffer_mode"]
+
+    if curl_t is not None and curl_t < 15:
+        warnings.append(f"curlclienttimeout={curl_t}s 偏短")
+        recs.append("建议在 advancedsettings.xml 将 curlclienttimeout 调至 15~30s（减少网盘 STRM 302 起播超时）")
+    if bmode == 3:
+        warnings.append("filecache 已禁用 (mode=3)")
+        recs.append("建议在 Kodi 设置 → 服务 → 缓存 中启用缓存（推荐缓冲模式：所有远程文件系统或所有文件）")
+    elif cache_mb is not None and 0 < cache_mb < 128:
+        warnings.append(f"filecache={cache_mb}MB 偏保守")
+        recs.append("建议在 Kodi 设置 → 服务 → 缓存 中将内存大小调至 128~256 MB（改善 4K 高码率拖动与起播）")
+
+    result["warnings"] = warnings
+    result["recommendations"] = recs
+    return result
 
 
 def find_orphan_thumbnails(
@@ -166,6 +260,8 @@ def collect_health_report(
     temp_dir: str | Path = "",
     rollback_dir: str | Path = "",
     thumbnails_dir: str | Path = "",
+    advancedsettings_path: str | Path = "",
+    guisettings_path: str | Path = "",
 ) -> dict[str, Any]:
     """Collect a structured, read-only health snapshot of YoEmby on CoreELEC."""
     report: dict[str, Any] = {
@@ -177,6 +273,7 @@ def collect_health_report(
         "storage": {},
         "emby_db": {},
         "video_db": {},
+        "kodi_tuning": inspect_kodi_playback_tuning(advancedsettings_path, guisettings_path),
     }
 
     temp_sz, temp_cnt = _dir_size_and_count(temp_dir)
@@ -359,6 +456,23 @@ def format_health_report(report: dict[str, Any]) -> str:
         f"  Widget 刷新防抖合并  : 拦截 {rt.get('widget_refreshes_coalesced', 0)} 次 / 执行 {rt.get('widget_refreshes_executed', 0)} 次",
         f"  STRM 播后自愈补齐    : {rt.get('strm_healed_session', 0)} 条",
     ]
+    kt = report.get("kodi_tuning") or {}
+    if kt.get("detected"):
+        curl_txt = f"{kt['curl_timeout']}s" if kt.get("curl_timeout") is not None else "默认"
+        cache_txt = f"{kt['cache_mb']} MB" if kt.get("cache_mb") is not None else "默认"
+        mode_txt = str(kt["buffer_mode"]) if kt.get("buffer_mode") is not None else "默认"
+        lines.extend(
+            [
+                "",
+                "[4] Kodi 播放缓冲与超时只读体检（不自动修改用户配置）",
+                f"  curlclienttimeout : {curl_txt} | filecache: {cache_txt} | buffermode: {mode_txt}",
+            ]
+        )
+        if kt.get("recommendations"):
+            for rec in kt["recommendations"]:
+                lines.append(f"  [建议] {rec}")
+        else:
+            lines.append("  状态: 当前播放缓存与超时配置合理")
     return "\n".join(lines)
 
 
@@ -458,6 +572,9 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
     ms_http = int(edb.get("mediasources_http", 0))
     ms_smb = int(edb.get("mediasources_smb", 0))
     strm_pct = round(ms_http * 100.0 / ms_total, 1) if ms_total > 0 else 0.0
+    kt = report.get("kodi_tuning") or {}
+    kt_warnings = list(kt.get("warnings") or [])
+    has_tuning_warn = len(kt_warnings) > 0
 
     missing = int(edb.get("items_missing_videostreams", 0))
     healable = int(edb.get("items_healable_local", 0))
@@ -594,9 +711,13 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
         {
             "title": f"媒体源分布（总 {ms_total:,}）",
             "value": f"{strm_pct:.1f}% STRM" if ms_total > 0 else "0 条",
-            "detail": f"HTTP STRM {ms_http:,} 条 · 本地/SMB {ms_smb:,} 条",
-            "badge": policy_zh,
-            "tone": "info",
+            "detail": (
+                f"HTTP {ms_http:,} / SMB {ms_smb:,} · 提示：{'；'.join(kt_warnings)}"
+                if has_tuning_warn
+                else f"HTTP STRM {ms_http:,} 条 · 本地/SMB {ms_smb:,} 条"
+            ),
+            "badge": "缓冲可调优" if has_tuning_warn else policy_zh,
+            "tone": "warn" if has_tuning_warn else "info",
             "percent": strm_pct,
         },
         {
@@ -749,6 +870,8 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
     temp_dir = xbmcvfs.translatePath(utils_mod.FolderEmbyTemp)
     rollback_dir = xbmcvfs.translatePath("special://profile/addon_data/plugin.service.emby-next-gen/rollback/")
     thumbs_dir = xbmcvfs.translatePath(utils_mod.FolderUserdataThumbnails)
+    adv_xml = xbmcvfs.translatePath("special://profile/advancedsettings.xml")
+    gui_xml = xbmcvfs.translatePath("special://profile/guisettings.xml")
 
     addon_path = ""
     if hasattr(utils_mod, "CustomDialogParameters") and utils_mod.CustomDialogParameters:
@@ -763,7 +886,9 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
     dlg = xbmcgui.Dialog()
 
     def _collect_bundle() -> tuple[dict[str, Any], str]:
-        snap = collect_health_report(emby_db, video_db, tex_db, temp_dir, rollback_dir, thumbs_dir)
+        snap = collect_health_report(
+            emby_db, video_db, tex_db, temp_dir, rollback_dir, thumbs_dir, adv_xml, gui_xml
+        )
         return build_dashboard_data(snap), format_health_report(snap)
 
     def _run_fix_missing_streams() -> None:
