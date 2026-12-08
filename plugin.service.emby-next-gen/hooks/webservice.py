@@ -365,6 +365,12 @@ def _worker_Query_loop(WorkerNumber, ActiveClient):
                 if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: [ worker_Query/{WorkerNumber} ] event managelibsselection", 1) # LOGDEBUG
                 continue
 
+            if mode == 'ce_maintenance_menu':  # [CE-OPT] Open YoEmby Health Checkup Dashboard directly
+                client.send(sendOK)
+                client.close()
+                xbmc.executebuiltin('NotifyAll(service.emby.versionsync, ce_maintenance_menu)')
+                continue
+
             if mode == 'texturecache':  # Simple commands
                 client.send(sendOK)
                 client.close()

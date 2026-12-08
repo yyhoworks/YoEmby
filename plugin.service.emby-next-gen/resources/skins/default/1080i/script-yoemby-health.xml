@@ -36,7 +36,7 @@
         <height>46</height>
         <font>font14</font>
         <textcolor>FFF5F5F7</textcolor>
-        <label>YoEmby 健康体检仪表盘</label>
+        <label>$ADDON[plugin.service.emby-next-gen 33955]</label>
       </control>
       <control type="label" id="1002">
         <left>44</left>
@@ -61,6 +61,22 @@
         <texturenofocus colordiffuse="1EFFFFFF">white.png</texturenofocus>
         <ondown>9000</ondown>
       </control>
+      <!-- Soft active-page fill when focus moves away from the active tab -->
+      <control type="image">
+        <left>44</left><top>136</top><width>444</width><height>52</height>
+        <texture colordiffuse="26FFFFFF">white.png</texture>
+        <visible>[String.IsEqual(Window.Property(YoEmby.Page),0) | String.IsEmpty(Window.Property(YoEmby.Page))] + !Control.HasFocus(1101)</visible>
+      </control>
+      <control type="image">
+        <left>498</left><top>136</top><width>444</width><height>52</height>
+        <texture colordiffuse="26FFFFFF">white.png</texture>
+        <visible>String.IsEqual(Window.Property(YoEmby.Page),1) + !Control.HasFocus(1102)</visible>
+      </control>
+      <control type="image">
+        <left>952</left><top>136</top><width>444</width><height>52</height>
+        <texture colordiffuse="26FFFFFF">white.png</texture>
+        <visible>String.IsEqual(Window.Property(YoEmby.Page),2) + !Control.HasFocus(1103)</visible>
+      </control>
       <control type="grouplist" id="9000">
         <left>44</left>
         <top>136</top>
@@ -76,7 +92,7 @@
           <align>center</align>
           <aligny>center</aligny>
           <font>font12</font>
-          <label>1. 存储分布</label>
+          <label>$ADDON[plugin.service.emby-next-gen 33956]</label>
           <textcolor>FFD0D6E0</textcolor>
           <focusedcolor>FF12161F</focusedcolor>
           <texturefocus colordiffuse="FFFFFFFF">white.png</texturefocus>
@@ -92,7 +108,7 @@
           <align>center</align>
           <aligny>center</aligny>
           <font>font12</font>
-          <label>2. 媒体库与流信息</label>
+          <label>$ADDON[plugin.service.emby-next-gen 33957]</label>
           <textcolor>FFD0D6E0</textcolor>
           <focusedcolor>FF12161F</focusedcolor>
           <texturefocus colordiffuse="FFFFFFFF">white.png</texturefocus>
@@ -108,7 +124,7 @@
           <align>center</align>
           <aligny>center</aligny>
           <font>font12</font>
-          <label>3. 维护与一键修复</label>
+          <label>$ADDON[plugin.service.emby-next-gen 33958]</label>
           <textcolor>FFD0D6E0</textcolor>
           <focusedcolor>FF12161F</focusedcolor>
           <texturefocus colordiffuse="FFFFFFFF">white.png</texturefocus>
@@ -118,22 +134,6 @@
           <onup>1009</onup>
           <ondown>2000</ondown>
         </control>
-      </control>
-      <!-- Persistent active-page indicator when focus moves to 2000 card panel -->
-      <control type="image">
-        <left>44</left><top>185</top><width>444</width><height>3</height>
-        <texture colordiffuse="FFF5F5F7">white.png</texture>
-        <visible>String.IsEqual(Window.Property(YoEmby.Page),0)</visible>
-      </control>
-      <control type="image">
-        <left>498</left><top>185</top><width>444</width><height>3</height>
-        <texture colordiffuse="FFF5F5F7">white.png</texture>
-        <visible>String.IsEqual(Window.Property(YoEmby.Page),1)</visible>
-      </control>
-      <control type="image">
-        <left>952</left><top>185</top><width>444</width><height>3</height>
-        <texture colordiffuse="FFF5F5F7">white.png</texture>
-        <visible>String.IsEqual(Window.Property(YoEmby.Page),2)</visible>
       </control>
       <control type="panel" id="2000">
         <left>44</left>
@@ -193,7 +193,7 @@
             <control type="label">
               <left>24</left><top>180</top><width>610</width><height>34</height>
               <font>font12</font><textcolor>FF7C8799</textcolor>
-              <label>只读指标</label>
+              <label>$ADDON[plugin.service.emby-next-gen 33959]</label>
               <visible>String.IsEmpty(ListItem.Property(action_label))</visible>
             </control>
             <control type="image">
@@ -263,7 +263,7 @@
             <control type="label">
               <left>24</left><top>180</top><width>610</width><height>34</height>
               <font>font12</font><textcolor>FF64748B</textcolor>
-              <label>只读指标</label>
+              <label>$ADDON[plugin.service.emby-next-gen 33959]</label>
               <visible>String.IsEmpty(ListItem.Property(action_label))</visible>
             </control>
             <control type="image">
@@ -291,7 +291,7 @@
         <height>52</height>
         <font>font12</font>
         <textcolor>FFB0B8C4</textcolor>
-        <label>顶部标签 / 翻页键切页 · 确定执行维护 · 返回退出</label>
+        <label>$ADDON[plugin.service.emby-next-gen 33960]</label>
       </control>
       <control type="grouplist" id="3000">
         <left>920</left>
@@ -309,7 +309,7 @@
           <align>center</align>
           <aligny>center</aligny>
           <font>font12</font>
-          <label>刷新体检</label>
+          <label>$ADDON[plugin.service.emby-next-gen 33963]</label>
           <textcolor>FFF5F5F7</textcolor>
           <focusedcolor>FF12161F</focusedcolor>
           <texturefocus colordiffuse="FFFFFFFF">white.png</texturefocus>
@@ -325,7 +325,7 @@
           <align>center</align>
           <aligny>center</aligny>
           <font>font12</font>
-          <label>查看原始报告</label>
+          <label>$ADDON[plugin.service.emby-next-gen 33964]</label>
           <textcolor>FFF5F5F7</textcolor>
           <focusedcolor>FF12161F</focusedcolor>
           <texturefocus colordiffuse="FFFFFFFF">white.png</texturefocus>

@@ -343,6 +343,14 @@ msgctxt "#30602"
 msgid "Password"
 msgstr "密码"
 
+msgctxt "#30603"
+msgid "Emby Connect signs in through official Emby services to list your linked servers. YoEmby never stores your password."
+msgstr "通过官方 Emby Connect 获取服务器列表，本地不上传也不存储您的账号密码。"
+
+msgctxt "#30604"
+msgid "Disclaimer"
+msgstr "免责说明"
+
 msgctxt "#30605"
 msgid "Sign in"
 msgstr "登录"
@@ -1223,7 +1231,7 @@ msgctxt "#33265"
 msgid ""
 "Delete FILES also from Emby server by Kodi events? \n"
 " THIS IS VERY DANGEROUS AND NOT REVERSIBLE!"
-msgstr ""
+msgstr "由 Kodi 事件联动删除 Emby 服务器上的源文件？\n此操作极度危险且不可恢复！"
 "是否允许通过 Kodi 事件同步删除 Emby 服务器上的文件？\n"
 " 这极其危险且操作不可逆！"
 
@@ -1904,7 +1912,7 @@ msgid ""
 "TVShow Kodi-posters (Emby TVShow primary image) will be used as episode Kodi-posters.\n"
 "Toggle this option requires a complete resync including all cached artwork.\n"
 "Caution: Don't use the the init sync wizard (skip it) and review the settings before (re)sync."
-msgstr ""
+msgstr "使用剧集主海报作为单集海报。\n切换此项需要执行完整重扫（含已缓存海报）。\n注意：重扫时请先跳过初始化向导并核对设置。"
 "电视剧的主海报（即 Emby 电视剧的封面图）将被用作每一集单集的海报。\n"
 "切换此选项需要执行一次完整同步，包括所有缓存的艺术图（海报等）。\n"
 "警告：请勿使用初始同步向导（建议跳过），并在重新同步之前仔细检查设置。"
@@ -3820,3 +3828,55 @@ msgstr "写入封面缓存或同步数据前先检测磁盘剩余空间，防止
 msgctxt "#33953"
 msgid "Compact SQLite databases (VACUUM) to reclaim unused space after large library deletions."
 msgstr "手动压缩整理 SQLite 数据库（VACUUM），在大量删除媒体库后回收空闲空间。"
+
+msgctxt "#33954"
+msgid "Username cannot be empty"
+msgstr "用户名不能为空"
+
+msgctxt "#33955"
+msgid "YoEmby Health Checkup Dashboard"
+msgstr "YoEmby 健康体检仪表盘"
+
+msgctxt "#33956"
+msgid "1. Storage"
+msgstr "1. 存储分布"
+
+msgctxt "#33957"
+msgid "2. Library & Streams"
+msgstr "2. 媒体库与流信息"
+
+msgctxt "#33958"
+msgid "3. Maintenance"
+msgstr "3. 维护与一键修复"
+
+msgctxt "#33959"
+msgid "Read-only metric"
+msgstr "只读指标"
+
+msgctxt "#33960"
+msgid "Tabs / Page keys to switch · OK to run · Back to close"
+msgstr "顶部标签 / 翻页键切页 · 确定执行维护 · 返回退出"
+
+msgctxt "#33961"
+msgid "Health Checkup & Maintenance"
+msgstr "健康体检与维护"
+
+msgctxt "#33962"
+msgid "Open the 3-page YoEmby health dashboard to inspect storage, 8/8 indexes, and run safe maintenance."
+msgstr "打开 3 页 YoEmby 健康体检仪表盘，查看存储分布、索引健康并执行安全维护。"
+
+msgctxt "#33963"
+msgid "Refresh"
+msgstr "刷新体检"
+
+msgctxt "#33964"
+msgid "Raw Report"
+msgstr "查看原始报告"
+
+msgctxt "#33965"
+msgid "Tabs / Page keys (Page {0} / {1}) · OK to run · Back to close"
+msgstr "顶部标签 / 翻页键切页（第 {0} / {1} 页）· 确定执行维护 · 返回退出"
+
+msgctxt "#33966"
+msgid "{0} is a read-only metric; run maintenance actions on Page 3"
+msgstr "{0} 为只读指标，可在第 3 页执行维护"

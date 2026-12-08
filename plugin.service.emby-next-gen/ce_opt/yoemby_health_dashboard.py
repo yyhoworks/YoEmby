@@ -11,10 +11,29 @@ import re
 
 try:
     import xbmc
+    import xbmcaddon
     import xbmcgui
 except ImportError:  # Allow importing pure helpers & unit testing outside Kodi
     xbmc = None  # type: ignore[assignment]
+    xbmcaddon = None  # type: ignore[assignment]
     xbmcgui = None  # type: ignore[assignment]
+
+_ADDON = None
+
+
+def _tr(msg_id, fallback):
+    """Resolve localized addon string when running inside Kodi; fall back safely offline."""
+    global _ADDON
+    if xbmcaddon is not None:
+        try:
+            if _ADDON is None:
+                _ADDON = xbmcaddon.Addon('plugin.service.emby-next-gen')
+            text = _ADDON.getLocalizedString(msg_id)
+            if text:
+                return text
+        except Exception:
+            pass
+    return fallback
 
 XML_FILENAME = 'script-yoemby-health.xml'
 
@@ -267,7 +286,7 @@ class YoEmbyHealthDashboard(_BASE_WINDOW_DIALOG):
         return pages[:3]
 
     def _apply_header_and_tabs(self):
-        title = self._data.get('title') or 'YoEmby 健康体检仪表盘'
+        title = self._data.get('title') or _tr(33955, 'YoEmby 健康体检仪表盘')
         summary = self._data.get('summary') or ''
         self._set_label(CTRL_TITLE, title)
         self._set_label(CTRL_SUMMARY, summary)
@@ -289,9 +308,10 @@ class YoEmbyHealthDashboard(_BASE_WINDOW_DIALOG):
             return
         self._page = page_index % len(pages)
         self.setProperty('YoEmby.Page', str(self._page))
+        footer_tpl = _tr(33965, '顶部标签 / 翻页键切页（第 {0} / {1} 页）· 确定执行维护 · 返回退出')
         self._set_label(
             CTRL_FOOTER_HINT,
-            '顶部标签 / 翻页键切页（第 {} / {} 页）· 确定执行维护 · 返回退出'.format(self._page + 1, len(pages)),
+            footer_tpl.format(self._page + 1, len(pages)),
         )
         panel = self.getControl(CTRL_CARD_PANEL)
         panel.reset()
@@ -381,7 +401,8 @@ class YoEmbyHealthDashboard(_BASE_WINDOW_DIALOG):
             if callable(notify):
                 title = str(label or '该项')
                 icon = getattr(xbmcgui, 'NOTIFICATION_INFO', 'info')
-                notify('YoEmby', '{} 为只读指标，可在第 3 页执行维护'.format(title), icon, 2200, False)
+                toast_tpl = _tr(33966, '{0} 为只读指标，可在第 3 页执行维护')
+                notify('YoEmby', toast_tpl.format(title), icon, 2200, False)
         except Exception:
             pass
 

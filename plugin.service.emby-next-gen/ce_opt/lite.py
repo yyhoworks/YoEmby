@@ -55,6 +55,11 @@ def is_lite_mode() -> bool:
     return config.is_enabled("ce_lite_mode")
 
 
+def should_prune_plugin_menu() -> bool:
+    """Prune slow dynamic nodes & destructive reset entries from plugin root in Lite Mode."""
+    return is_lite_mode()
+
+
 def should_start_themes_thread(audio_enabled: bool, video_enabled: bool) -> bool:
     """Only start the background theme monitor thread when needed."""
     if not is_lite_mode():

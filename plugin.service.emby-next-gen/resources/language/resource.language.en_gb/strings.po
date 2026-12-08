@@ -343,6 +343,14 @@ msgctxt "#30602"
 msgid "Password"
 msgstr ""
 
+msgctxt "#30603"
+msgid "Emby Connect signs in through official Emby services to list your linked servers. YoEmby never stores your password."
+msgstr ""
+
+msgctxt "#30604"
+msgid "Disclaimer"
+msgstr ""
+
 msgctxt "#30605"
 msgid "Sign in"
 msgstr ""
@@ -3817,4 +3825,56 @@ msgstr ""
 
 msgctxt "#33953"
 msgid "Compact SQLite databases (VACUUM) to reclaim unused space after large library deletions."
+msgstr ""
+
+msgctxt "#33954"
+msgid "Username cannot be empty"
+msgstr ""
+
+msgctxt "#33955"
+msgid "YoEmby Health Checkup Dashboard"
+msgstr ""
+
+msgctxt "#33956"
+msgid "1. Storage"
+msgstr ""
+
+msgctxt "#33957"
+msgid "2. Library & Streams"
+msgstr ""
+
+msgctxt "#33958"
+msgid "3. Maintenance"
+msgstr ""
+
+msgctxt "#33959"
+msgid "Read-only metric"
+msgstr ""
+
+msgctxt "#33960"
+msgid "Tabs / Page keys to switch · OK to run · Back to close"
+msgstr ""
+
+msgctxt "#33961"
+msgid "Health Checkup & Maintenance"
+msgstr ""
+
+msgctxt "#33962"
+msgid "Open the 3-page YoEmby health dashboard to inspect storage, 8/8 indexes, and run safe maintenance."
+msgstr ""
+
+msgctxt "#33963"
+msgid "Refresh"
+msgstr ""
+
+msgctxt "#33964"
+msgid "Raw Report"
+msgstr ""
+
+msgctxt "#33965"
+msgid "Tabs / Page keys (Page {0} / {1}) · OK to run · Back to close"
+msgstr ""
+
+msgctxt "#33966"
+msgid "{0} is a read-only metric; run maintenance actions on Page 3"
 msgstr ""

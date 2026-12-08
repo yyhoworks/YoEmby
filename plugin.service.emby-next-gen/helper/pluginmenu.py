@@ -9,6 +9,7 @@ from database import dbio
 from emby import listitem
 from core import common
 from hooks import favorites
+from ce_opt import lite as ce_lite  # [CE-OPT] Lite mode root menu pruning
 from . import utils, playerops, xmls, artworkcache, cache
 
 SearchTerm = ""
@@ -23,16 +24,23 @@ LibraryMenu = {"LibraryAdd": utils.Translate(33154), "LibraryRemove": utils.Tran
 def listing(Handle, ContentSupported):
     ItemsListings = []
     Handle = int(Handle)
+    lite_menu = ce_lite.should_prune_plugin_menu()  # [CE-OPT] Hide slow/risky items in Lite Mode
 
     for ServerId, EmbyServer in list(utils.EmbyServers.items()):
         if ContentSupported != "image":
             ItemsListings = add_ListItem(ItemsListings, f"{utils.Translate(33386)} ({EmbyServer.ServerData['ServerName']})", f"plugin://plugin.service.emby-next-gen/?mode=browse&query=NodesSynced&server={ServerId}&contentsupported={ContentSupported}", "DefaultHardDisk.png", utils.Translate(33383))
 
-        ItemsListings = add_ListItem(ItemsListings, f"{utils.Translate(33387)} ({EmbyServer.ServerData['ServerName']})", f"plugin://plugin.service.emby-next-gen/?mode=browse&query=NodesDynamic&server={ServerId}&contentsupported={ContentSupported}", "DefaultNetwork.png", utils.Translate(33384))
+        if not lite_menu:  # [CE-OPT] Dynamic nodes hidden in Lite Mode
+            ItemsListings = add_ListItem(ItemsListings, f"{utils.Translate(33387)} ({EmbyServer.ServerData['ServerName']})", f"plugin://plugin.service.emby-next-gen/?mode=browse&query=NodesDynamic&server={ServerId}&contentsupported={ContentSupported}", "DefaultNetwork.png", utils.Translate(33384))
 
     # Common Items
-    if utils.menuOptions:
+    if lite_menu:  # [CE-OPT] Safe high-frequency root entries + direct Health Dashboard in Lite Mode
         ItemsListings = add_ListItem(ItemsListings, utils.Translate(33194), "plugin://plugin.service.emby-next-gen/?mode=managelibsselection", "DefaultAddSource.png", utils.Translate(33309))
+        ItemsListings = add_ListItem(ItemsListings, utils.Translate(33961), "plugin://plugin.service.emby-next-gen/?mode=ce_maintenance_menu", "DefaultAddonService.png", utils.Translate(33962))
+        ItemsListings = add_ListItem(ItemsListings, utils.Translate(5), "plugin://plugin.service.emby-next-gen/?mode=settings", "DefaultAddon.png", utils.Translate(33398))
+    elif utils.menuOptions:
+        ItemsListings = add_ListItem(ItemsListings, utils.Translate(33194), "plugin://plugin.service.emby-next-gen/?mode=managelibsselection", "DefaultAddSource.png", utils.Translate(33309))
+        ItemsListings = add_ListItem(ItemsListings, utils.Translate(33961), "plugin://plugin.service.emby-next-gen/?mode=ce_maintenance_menu", "DefaultAddonService.png", utils.Translate(33962))  # [CE-OPT] Direct Health Dashboard entry
         ItemsListings = add_ListItem(ItemsListings, utils.Translate(33059), "plugin://plugin.service.emby-next-gen/?mode=texturecache", "DefaultAddonImages.png", utils.Translate(33310))
         ItemsListings = add_ListItem(ItemsListings, utils.Translate(5), "plugin://plugin.service.emby-next-gen/?mode=settings", "DefaultAddon.png", utils.Translate(33398))
         ItemsListings = add_ListItem(ItemsListings, utils.Translate(33058), "plugin://plugin.service.emby-next-gen/?mode=databasereset", "DefaultAddonsUpdates.png", utils.Translate(33313))

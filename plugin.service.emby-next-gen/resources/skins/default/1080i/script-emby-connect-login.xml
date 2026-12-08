@@ -146,14 +146,15 @@
                         <control type="group">
                             <control type="label">
                                 <label>$ADDON[plugin.service.emby-next-gen 30603]</label>
-                                <font>font_flag</font>
+                                <font>font12</font> <!-- [CE-OPT] Standard Kodi font for cross-skin safety -->
                                 <textcolor>FF9AA4B2</textcolor>
                                 <wrapmultiline>true</wrapmultiline>
                                 <scroll>true</scroll>
                                 <aligny>top</aligny>
-                                <height>160</height>
+                                <top>10</top>
+                                <height>150</height>
                                 <left>20</left>
-                                <right>160</right>
+                                <right>165</right>
                             </control>
                             <control type="group">
                                 <top>10</top>
@@ -166,10 +167,12 @@
                                     <texture>qrcode_disclaimer.png</texture>
                                 </control>
                                 <control type="label">
-                                    <top>135</top>
+                                    <top>134</top>
+                                    <width>130</width>
+                                    <height>30</height>
                                     <align>center</align>
                                     <label>[UPPERCASE]$ADDON[plugin.service.emby-next-gen 30604][/UPPERCASE]</label>
-                                    <font>font_flag</font>
+                                    <font>font12</font> <!-- [CE-OPT] Standard Kodi font for cross-skin safety -->
                                     <scroll>true</scroll>
                                     <textcolor>FFD0D6E0</textcolor>
                                     <aligny>top</aligny>
