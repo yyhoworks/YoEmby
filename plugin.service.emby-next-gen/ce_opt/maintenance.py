@@ -1122,6 +1122,9 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
         summary_parts = [
             f"拉取 {res['fetched']:,} / {res['candidates']:,} 条，成功补齐 {res['updated']:,} 条 avdvplus 扩展徽标"
         ]
+        skipped_unchanged = max(0, res["fetched"] - res["updated"])
+        if skipped_unchanged > 0:
+            summary_parts.append(f"另有 {skipped_unchanged:,} 条无新增可补字段（Emby 服务端无流/Profile 或多版本未唯一匹配）")
         if res["failed"] > 0:
             summary_parts.append(f"网络/接口失败 {res['failed']:,} 条")
         if res["missing"] > 0:

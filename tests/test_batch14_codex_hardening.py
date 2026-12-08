@@ -176,6 +176,46 @@ class TestCodexHardening(unittest.TestCase):
         finally:
             vcon.close()
 
+    # Local lossless audio fallback when Emby returns zero MediaStreams (real CE case)
+    def test_lossless_audio_fallback_when_emby_has_empty_streams(self) -> None:
+        vcon = sqlite3.connect(":memory:")
+        try:
+            vcon.execute(
+                "CREATE TABLE streamdetails ("
+                "idFile INTEGER, iStreamType INTEGER, strVideoCodec TEXT, fVideoAspect REAL, "
+                "iVideoWidth INTEGER, iVideoHeight INTEGER, iVideoDuration INTEGER, "
+                "strStereoMode TEXT, strVideoLanguage TEXT, strHdrType TEXT, "
+                "strHdrTypeAlt TEXT, strDvProfile TEXT, strAudioCodec TEXT, "
+                "iAudioChannels INTEGER, strAudioLanguage TEXT, strAudioProfile TEXT, "
+                "strSubtitleLanguage TEXT)"
+            )
+            vcon.execute(
+                "INSERT INTO streamdetails VALUES (8733, 0, 'hevc', 2.39, 3840, 2160, 7200, '', 'fre', 'dolbyvision', '', '7.6 FEL', NULL, NULL, NULL, NULL, NULL)"
+            )
+            vcon.execute(
+                "INSERT INTO streamdetails VALUES (8733, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'truehd', 8, 'fre', 'Dolby Atmos', NULL)"
+            )
+            vcon.execute(
+                "INSERT INTO streamdetails VALUES (8733, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'dtshd_ma', 2, 'fre', '', NULL)"
+            )
+            vcon.execute(
+                "INSERT INTO streamdetails VALUES (8733, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'dtshd_hra', 6, 'fre', '', NULL)"
+            )
+            emby_empty = {"Id": "927333", "MediaSources": [{"Name": "Movie", "MediaStreams": []}]}
+
+            self.assertTrue(stream_meta.apply_avdvplus_badges_from_item(vcon.cursor(), 8733, emby_empty))
+            rows = vcon.execute(
+                "SELECT strAudioCodec, strAudioProfile FROM streamdetails WHERE idFile=8733 AND iStreamType=1 ORDER BY rowid ASC"
+            ).fetchall()
+            self.assertEqual(
+                rows,
+                [("truehd", "Dolby Atmos"), ("dtshd_ma", "DTS-HD MA"), ("dtshd_hra", "DTS-HD HRA")],
+            )
+            # Re-scanning strict candidates now cleanly returns 0!
+            self.assertEqual(stream_meta.find_avdvplus_backfill_file_ids(vcon.cursor(), include_broad=False), [])
+        finally:
+            vcon.close()
+
     # P2-10: Failed / missing batch responses reported explicitly
     def test_p2_backfill_reports_failed_and_missing_items(self) -> None:
         res_fail = stream_meta.backfill_avdvplus_badges(

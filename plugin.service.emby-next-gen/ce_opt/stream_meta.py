@@ -364,7 +364,18 @@ def find_avdvplus_backfill_candidates(
     return [(found[fid], fid, file_hints.get(fid, "")) for fid in file_ids if fid in found]
 
 
-def _extract_item_media_streams(emby_item: dict[str, Any], file_hint: str = "") -> list[dict[str, Any]]:
+_LOCAL_LOSSLESS_AUDIO_FALLBACK: dict[str, str] = {
+    "dtshd_ma": "DTS-HD MA",
+    "dtshd_hra": "DTS-HD HRA",
+    "truehd": "Dolby TrueHD",
+}
+
+
+def _extract_item_media_streams_status(
+    emby_item: dict[str, Any],
+    file_hint: str = "",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Return `(status, streams)` where status is `'ok'`, `'ambiguous'`, or `'empty'`."""
     sources = emby_item.get("MediaSources")
     if isinstance(sources, list):
         valid_sources = [
@@ -373,12 +384,12 @@ def _extract_item_media_streams(emby_item: dict[str, Any], file_hint: str = "") 
             if isinstance(src, dict) and isinstance(src.get("MediaStreams"), list) and src.get("MediaStreams")
         ]
         if len(valid_sources) == 1:
-            return [s for s in valid_sources[0]["MediaStreams"] if isinstance(s, dict)]
+            return "ok", [s for s in valid_sources[0]["MediaStreams"] if isinstance(s, dict)]
         if len(valid_sources) > 1:
             # Multiversion safety: match target version explicitly; skip ambiguous sources.
             target_base = _norm_basename(file_hint)
             if not target_base:
-                return []
+                return "ambiguous", []
             matched = []
             for src in valid_sources:
                 src_base = _norm_basename(str(src.get("Path") or ""))
@@ -386,13 +397,18 @@ def _extract_item_media_streams(emby_item: dict[str, Any], file_hint: str = "") 
                 if target_base == src_base or (src_name and target_base == src_name):
                     matched.append(src)
             if len(matched) == 1:
-                return [s for s in matched[0]["MediaStreams"] if isinstance(s, dict)]
-            return []
+                return "ok", [s for s in matched[0]["MediaStreams"] if isinstance(s, dict)]
+            return "ambiguous", []
 
     streams = emby_item.get("MediaStreams")
-    if isinstance(streams, list):
-        return [s for s in streams if isinstance(s, dict)]
-    return []
+    if isinstance(streams, list) and streams:
+        return "ok", [s for s in streams if isinstance(s, dict)]
+    return "empty", []
+
+
+def _extract_item_media_streams(emby_item: dict[str, Any], file_hint: str = "") -> list[dict[str, Any]]:
+    _status, streams = _extract_item_media_streams_status(emby_item, file_hint=file_hint)
+    return streams
 
 
 def apply_avdvplus_badges_from_item(
@@ -406,14 +422,18 @@ def apply_avdvplus_badges_from_item(
     Strictly fill-missing-only (never overwrites populated badge columns) and matches
     audio tracks consistently with `core/common.py` (`Type in ('Audio', 'Default')`)
     with codec verification to avoid track-alignment drift.
+
+    When Emby reports zero streams (e.g. locally-played STRM/file unprobed on Emby),
+    falls back safely to codec-certain lossless audio labels (`dtshd_ma`, `dtshd_hra`,
+    `truehd`) without ever guessing ambiguous multiversion items.
     """
     if not config.is_enabled("ce_avdvplus_badges"):
         return False
     if not has_avdvplus_streamdetails_columns(video_cur):
         return False
 
-    raw_streams = _extract_item_media_streams(emby_item, file_hint=file_hint)
-    if not raw_streams:
+    status, raw_streams = _extract_item_media_streams_status(emby_item, file_hint=file_hint)
+    if status == "ambiguous":
         return False
 
     raw_videos = [s for s in raw_streams if str(s.get("Type") or "").lower() == "video"]
@@ -446,34 +466,41 @@ def apply_avdvplus_badges_from_item(
                     (new_hdr or None, new_alt or None, new_dv or None, rowid),
                 )
                 changed = True
-        elif stype == 1 and raw_audios:
+        elif stype == 1:
             if cur_aprof:
                 # Track already has a populated audio profile; advance cursor if aligned
                 if next_audio_pos < len(raw_audios):
                     used_audio_indices.add(next_audio_pos)
                     next_audio_pos += 1
                 continue
-            cur_norm = _norm_audio_codec(cur_acodec or "")
-            matched_idx: int | None = None
-            if next_audio_pos < len(raw_audios) and next_audio_pos not in used_audio_indices:
-                cand_norm = _norm_audio_codec(str(raw_audios[next_audio_pos].get("Codec") or ""))
-                if not cur_norm or not cand_norm or cur_norm == cand_norm:
-                    matched_idx = next_audio_pos
-            if matched_idx is None and cur_norm:
-                for idx, raw_a in enumerate(raw_audios):
-                    if idx in used_audio_indices:
-                        continue
-                    if _norm_audio_codec(str(raw_a.get("Codec") or "")) == cur_norm:
-                        matched_idx = idx
-                        break
-            if matched_idx is None:
-                continue
-            used_audio_indices.add(matched_idx)
-            next_audio_pos = max(next_audio_pos, matched_idx + 1)
-            raw_a = raw_audios[matched_idx]
-            codec_hint = cur_acodec or str(raw_a.get("Codec") or "").lower()
-            enriched = enrich_audio_stream(raw_a, {"codec": codec_hint})
-            new_aprof = enriched.get("ce_audio_profile") or ""
+
+            new_aprof = ""
+            if raw_audios:
+                cur_norm = _norm_audio_codec(cur_acodec or "")
+                matched_idx: int | None = None
+                if next_audio_pos < len(raw_audios) and next_audio_pos not in used_audio_indices:
+                    cand_norm = _norm_audio_codec(str(raw_audios[next_audio_pos].get("Codec") or ""))
+                    if not cur_norm or not cand_norm or cur_norm == cand_norm:
+                        matched_idx = next_audio_pos
+                if matched_idx is None and cur_norm:
+                    for idx, raw_a in enumerate(raw_audios):
+                        if idx in used_audio_indices:
+                            continue
+                        if _norm_audio_codec(str(raw_a.get("Codec") or "")) == cur_norm:
+                            matched_idx = idx
+                            break
+                if matched_idx is not None:
+                    used_audio_indices.add(matched_idx)
+                    next_audio_pos = max(next_audio_pos, matched_idx + 1)
+                    raw_a = raw_audios[matched_idx]
+                    codec_hint = cur_acodec or str(raw_a.get("Codec") or "").lower()
+                    enriched = enrich_audio_stream(raw_a, {"codec": codec_hint})
+                    new_aprof = enriched.get("ce_audio_profile") or ""
+
+            if not new_aprof:
+                # Codec-certain fallback when Emby has no streams or omits this track
+                new_aprof = _LOCAL_LOSSLESS_AUDIO_FALLBACK.get(str(cur_acodec or "").strip().lower(), "")
+
             if new_aprof:
                 video_cur.execute(
                     "UPDATE streamdetails SET strAudioProfile = ? WHERE rowid = ?",
