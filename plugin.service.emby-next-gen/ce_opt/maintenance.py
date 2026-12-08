@@ -9,10 +9,12 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import stat
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from . import config, db_opt, stream_heal, stream_meta, sync_fast, yoemby_health_dashboard
 
@@ -54,7 +56,9 @@ def _fmt_mb(num_bytes: int) -> str:
 
 
 def _connect_ro(path: str | Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    norm = str(path).replace("\\", "/")
+    encoded = quote(norm, safe="/:")
+    return sqlite3.connect(f"file:{encoded}?mode=ro", uri=True)
 
 
 def _safe_int_text(text: str | None) -> int | None:
@@ -70,11 +74,11 @@ def inspect_kodi_playback_tuning(
     advancedsettings_path: str | Path = "",
     guisettings_path: str | Path = "",
 ) -> dict[str, Any]:
-    """Read-only inspection of Kodi STRM network timeout and filecache settings.
+    """Read-only inspection of Kodi 21 STRM network timeout and filecache settings.
 
-    Strictly read-only (never modifies user configuration). Reports actionable hints
-    when `curlclienttimeout` is too short for cloud STRM 302 redirects or `filecache`
-    is overly conservative / disabled for high-bitrate 4K playback on CoreELEC.
+    Strictly read-only (never modifies user configuration). On Kodi 21 (CoreELEC 21.3),
+    effective cache settings live in `guisettings.xml` (`filecache.*`); legacy `<cache>`
+    tags in `advancedsettings.xml` are ignored by Kodi 21 and reported only as ignored legacy hints.
     """
     result: dict[str, Any] = {
         "detected": False,
@@ -83,6 +87,7 @@ def inspect_kodi_playback_tuning(
         "cache_mb": None,
         "buffer_mode": None,
         "read_factor": None,
+        "legacy_cache_ignored": False,
         "warnings": [],
         "recommendations": [],
     }
@@ -95,16 +100,8 @@ def inspect_kodi_playback_tuning(
             if net is not None:
                 result["curl_timeout"] = _safe_int_text(net.findtext("curlclienttimeout"))
                 result["curl_lowspeed_time"] = _safe_int_text(net.findtext("curllowspeedtime"))
-            cache_el = root.find("cache")
-            if cache_el is not None:
-                raw_bytes = _safe_int_text(cache_el.findtext("memorysize"))
-                if raw_bytes is not None and raw_bytes > 0:
-                    result["cache_mb"] = max(1, round(raw_bytes / (1024 * 1024)))
-                elif raw_bytes == 0:
-                    result["cache_mb"] = 0
-                bmode = _safe_int_text(cache_el.findtext("buffermode"))
-                if bmode is not None:
-                    result["buffer_mode"] = bmode
+            if root.find("cache") is not None:
+                result["legacy_cache_ignored"] = True
         except Exception:
             pass
 
@@ -144,6 +141,8 @@ def inspect_kodi_playback_tuning(
     elif cache_mb is not None and 0 < cache_mb < 128:
         warnings.append(f"filecache={cache_mb}MB 偏保守")
         recs.append("建议在 Kodi 设置 → 服务 → 缓存 中将内存大小调至 128~256 MB（改善 4K 高码率拖动与起播）")
+    if result["legacy_cache_ignored"]:
+        recs.append("检测到 advancedsettings.xml 含旧版 <cache> 标签（Kodi 21 已忽略，请以 Kodi 设置 → 服务 → 缓存 为准）")
 
     result["warnings"] = warnings
     result["recommendations"] = recs
@@ -231,23 +230,86 @@ def find_orphan_thumbnails(
     return True, orphans, orphan_bytes
 
 
+def _load_referenced_textures(textures_db_path: Path) -> tuple[bool, set[str]]:
+    referenced: set[str] = set()
+    con = None
+    try:
+        con = _connect_ro(textures_db_path)
+        cur = con.cursor()
+        for (cached_url,) in cur.execute(
+            "SELECT cachedurl FROM texture WHERE cachedurl IS NOT NULL AND cachedurl != ''"
+        ):
+            norm = str(cached_url).replace("\\", "/").lstrip("/").lower()
+            if norm:
+                referenced.add(norm)
+    except sqlite3.Error:
+        return False, set()
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+    return bool(referenced), referenced
+
+
 def safe_clear_orphan_thumbnails(
     textures_db_path: str | Path,
     thumbnails_dir: str | Path,
     min_age_sec: float = _DEFAULT_ORPHAN_MIN_AGE_SEC,
 ) -> tuple[bool, int, int]:
-    """Re-scan and delete only verified orphan thumbnails after explicit user confirmation."""
-    scan_ok, orphans, _ = find_orphan_thumbnails(textures_db_path, thumbnails_dir, min_age_sec=min_age_sec)
+    """Re-scan and delete only verified orphan thumbnails after explicit user confirmation.
+
+    Revalidates file/parent non-symlink status, file age, and latest Textures13.db
+    references if the DB mtime changed during cleanup.
+    """
+    tex_path = Path(textures_db_path)
+    thumb_root = Path(thumbnails_dir)
+    if not tex_path.is_file() or not thumb_root.is_dir() or thumb_root.is_symlink():
+        return False, 0, 0
+
+    try:
+        db_mtime_before = tex_path.stat().st_mtime
+    except OSError:
+        return False, 0, 0
+
+    scan_ok, orphans, _ = find_orphan_thumbnails(tex_path, thumb_root, min_age_sec=min_age_sec)
     if not scan_ok:
         return False, 0, 0
+
+    ref_ok, referenced = _load_referenced_textures(tex_path)
+    if not ref_ok:
+        return False, 0, 0
+
     deleted = 0
     freed = 0
+    cutoff = time.time() - max(0.0, float(min_age_sec))
+
     for fpath in orphans:
         try:
-            sz = fpath.stat().st_size
+            cur_db_mtime = tex_path.stat().st_mtime
+            if cur_db_mtime != db_mtime_before:
+                ref_ok, referenced = _load_referenced_textures(tex_path)
+                if not ref_ok:
+                    break
+                db_mtime_before = cur_db_mtime
+
+            parent = fpath.parent
+            if parent.is_symlink() or parent.parent.resolve() != thumb_root.resolve():
+                continue
+            rel = f"{parent.name.lower()}/{fpath.name.lower()}"
+            if rel in referenced:
+                continue
+
+            st = os.lstat(fpath)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if min_age_sec > 0 and st.st_mtime > cutoff:
+                continue
+
             fpath.unlink()
             deleted += 1
-            freed += int(sz)
+            freed += int(st.st_size)
         except OSError:
             pass
     return True, deleted, freed
@@ -844,12 +906,12 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
     ]
 
     return {
-        "title": "YoEmby 健康体检仪表盘",
+        "title": yoemby_health_dashboard._tr(33955, "YoEmby 健康体检仪表盘"),
         "summary": summary,
         "pages": [
-            {"title": "1. 存储分布", "cards": storage_cards},
-            {"title": "2. 媒体库与流信息", "cards": library_cards},
-            {"title": "3. 维护与一键修复", "cards": action_cards},
+            {"title": yoemby_health_dashboard._tr(33956, "1. 存储分布"), "cards": storage_cards},
+            {"title": yoemby_health_dashboard._tr(33957, "2. 媒体库与流信息"), "cards": library_cards},
+            {"title": yoemby_health_dashboard._tr(33958, "3. 维护与一键修复"), "cards": action_cards},
         ],
     }
 
@@ -945,8 +1007,8 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
             return
         if dlg.yesno(
             "YoEmby 孤儿缩略图清理确认",
-            f"检测到 {len(orphans):,} 个 Textures13.db 已无引用的孤儿缩略图（共 {_fmt_mb(orphan_b)}）。\n"
-            "仅清理 1 小时前生成的无主缓存，绝不影响正在使用的海报与背景。确定清理吗？",
+            f"检测到 {len(orphans):,} 个 Textures13.db 当前无引用的孤儿缩略图（共 {_fmt_mb(orphan_b)}）。\n"
+            "仅清理 1 小时前生成的无主缓存，请确认此时未在运行批量图片预缓存。确定清理吗？",
         ):
             prog = xbmcgui.DialogProgressBG()
             prog.create("YoEmby", "正在清理无引用孤儿缩略图…")
@@ -968,7 +1030,7 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
 
         vid_ro = None
         emby_ro = None
-        candidates: list[tuple[str, int]] = []
+        candidates: list[tuple[str, int, str]] = []
         broad_mode = False
         try:
             vid_ro = dbio_mod.DBOpenRO("video", "ce_avdv_scan")
@@ -1004,33 +1066,35 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
             if not dlg.yesno(
                 "YoEmby 增量补全徽标",
                 f"检测到 {len(candidates):,} 条老库影片缺少 avdvplus 扩展徽标（DV Profile / Atmos / DTS:X）。\n"
-                "将直接从 Emby 轻量拉取流信息并原地更新，不重扫全库、不丢观看记录。是否立即执行？",
+                "将直接从 Emby 轻量拉取流信息并原地补全空列，不重扫全库、不覆盖已有徽标。是否立即执行？",
             ):
                 return
 
         emby_server = utils_mod.EmbyServers[server_id]
 
-        def _fetch_batch(ids: list[str]) -> list[dict[str, Any]]:
+        def _fetch_batch(ids: list[str]) -> list[dict[str, Any]] | None:
             params = {
                 "Ids": ",".join(ids),
                 "Fields": "MediaSources,MediaStreams",
                 "EnableUserData": False,
                 "EnableImages": False,
             }
-            _, _, payload = emby_server.API.http.request("GET", "Items", params, {}, False, "", None, "")
-            if isinstance(payload, dict) and isinstance(payload.get("Items"), list):
-                return payload["Items"]
-            return []
+            status_code, _, payload = emby_server.API.http.request("GET", "Items", params, {}, False, "", None, "")
+            if status_code != 200 or not isinstance(payload, dict) or not isinstance(payload.get("Items"), list):
+                return None
+            return payload["Items"]
 
-        def _apply_batch(matched: list[tuple[int, dict[str, Any]]]) -> int:
+        def _apply_batch(matched: list[tuple[int, dict[str, Any], str]]) -> int:
             sqls: dict[str, Any] = {}
             updated_chunk = 0
             try:
                 dbio_mod.DBOpenRW("video", "ce_avdv_backfill", sqls)
                 video_sql = sqls.get("video")
                 if video_sql is not None:
-                    for kodi_file_id, item in matched:
-                        if stream_meta.apply_avdvplus_badges_from_item(video_sql.cursor, kodi_file_id, item):
+                    for kodi_file_id, item, file_hint in matched:
+                        if stream_meta.apply_avdvplus_badges_from_item(
+                            video_sql.cursor, kodi_file_id, item, file_hint=file_hint
+                        ):
                             updated_chunk += 1
             finally:
                 if sqls.get("video") is not None:
@@ -1055,10 +1119,16 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
         finally:
             prog.close()
 
-        dlg.ok(
-            "YoEmby 徽标补全完成",
-            f"共扫描 {res['processed']:,} 条存量条目，成功补齐 {res['updated']:,} 条 avdvplus 扩展徽标。",
-        )
+        summary_parts = [
+            f"拉取 {res['fetched']:,} / {res['candidates']:,} 条，成功补齐 {res['updated']:,} 条 avdvplus 扩展徽标"
+        ]
+        if res["failed"] > 0:
+            summary_parts.append(f"网络/接口失败 {res['failed']:,} 条")
+        if res["missing"] > 0:
+            summary_parts.append(f"服务端未返回 {res['missing']:,} 条")
+        if res["cancelled"]:
+            summary_parts.append("已提前中止")
+        dlg.ok("YoEmby 徽标补全结果", "；".join(summary_parts) + "。")
 
     def _run_rebuild_index() -> None:
         if not server_id:

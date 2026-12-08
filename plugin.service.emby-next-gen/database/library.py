@@ -115,7 +115,7 @@ class Library:
         if RefreshAudio:
             utils.refresh_widgets(False)
 
-        ce_sync_fast.save_fingerprints() # [CE-OPT] Persist dirty item fingerprints across restarts
+        ce_sync_fast.save_fingerprints(publish_staged=True, server_id=self.ServerData['ServerId']) # [CE-OPT] Publish & persist committed item fingerprints
 
     def open_EmbyDBRW(self, WorkerId, Priority):
         # if worker in progress, interrupt workers database ops (worker has lower priority) compared to all other Emby database (rw) ops
@@ -1050,7 +1050,7 @@ class Library:
         with utils.SafeLock(LockPause):
             Ret = ClassObject.change(Item, IncrementalSync)
 
-        ce_sync_fast.commit_fingerprint(self.ServerData['ServerId'], Item.get('Id'), CeDigest) # [CE-OPT] Record written fingerprint
+        ce_sync_fast.commit_fingerprint(self.ServerData['ServerId'], Item.get('Id'), CeDigest, staged=True) # [CE-OPT] Stage fingerprint until DB commit
 
         if "Name" in Item:
             ProgressMsg = Item.get('Name', "unknown")

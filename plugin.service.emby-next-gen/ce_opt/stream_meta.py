@@ -303,15 +303,47 @@ def find_avdvplus_backfill_file_ids(video_cur: Any, include_broad: bool = False)
     return [int(r[0]) for r in rows if r and r[0] is not None]
 
 
+def _norm_basename(raw_path: str) -> str:
+    if not raw_path:
+        return ""
+    clean = str(raw_path).split("|", 1)[0].split("?", 1)[0].replace("\\", "/").rstrip("/")
+    return clean.rsplit("/", 1)[-1].lower() if clean else ""
+
+
+def _norm_audio_codec(codec: str) -> str:
+    c = str(codec or "").strip().lower()
+    if c in ("dca", "dts", "dtshd_ma", "dtshd_hra", "dts-hd", "dts-hd ma", "dts-hd hra"):
+        return "dts"
+    if c in ("eac3", "ec3", "e-ac-3"):
+        return "eac3"
+    if c in ("ac3", "ac-3"):
+        return "ac3"
+    return c
+
+
 def find_avdvplus_backfill_candidates(
     emby_cur: Any,
     video_cur: Any,
     include_broad: bool = False,
-) -> list[tuple[str, int]]:
-    """Map missing-badge Kodi `idFile` rows back to `(EmbyId, KodiFileId)` pairs."""
+) -> list[tuple[str, int, str]]:
+    """Map missing-badge Kodi `idFile` rows back to `(EmbyId, KodiFileId, file_hint)` tuples."""
     file_ids = find_avdvplus_backfill_file_ids(video_cur, include_broad=include_broad)
     if not file_ids:
         return []
+
+    file_hints: dict[int, str] = {}
+    for i in range(0, len(file_ids), 500):
+        chunk = file_ids[i : i + 500]
+        ph = ",".join("?" for _ in chunk)
+        try:
+            for fid, fname in video_cur.execute(
+                f"SELECT idFile, strFilename FROM files WHERE idFile IN ({ph})",
+                chunk,
+            ).fetchall():
+                if fid and fname:
+                    file_hints[int(fid)] = str(fname)
+        except Exception:
+            break
 
     found: dict[int, str] = {}
     for table in ("Movie", "Episode", "Video"):
@@ -329,17 +361,34 @@ def find_avdvplus_backfill_candidates(
                 if emby_id and kodi_file_id:
                     found.setdefault(int(kodi_file_id), str(emby_id))
 
-    return [(found[fid], fid) for fid in file_ids if fid in found]
+    return [(found[fid], fid, file_hints.get(fid, "")) for fid in file_ids if fid in found]
 
 
-def _extract_item_media_streams(emby_item: dict[str, Any]) -> list[dict[str, Any]]:
+def _extract_item_media_streams(emby_item: dict[str, Any], file_hint: str = "") -> list[dict[str, Any]]:
     sources = emby_item.get("MediaSources")
     if isinstance(sources, list):
-        for src in sources:
-            if isinstance(src, dict):
-                streams = src.get("MediaStreams")
-                if isinstance(streams, list) and streams:
-                    return [s for s in streams if isinstance(s, dict)]
+        valid_sources = [
+            src
+            for src in sources
+            if isinstance(src, dict) and isinstance(src.get("MediaStreams"), list) and src.get("MediaStreams")
+        ]
+        if len(valid_sources) == 1:
+            return [s for s in valid_sources[0]["MediaStreams"] if isinstance(s, dict)]
+        if len(valid_sources) > 1:
+            # Multiversion safety: match target version explicitly; skip ambiguous sources.
+            target_base = _norm_basename(file_hint)
+            if not target_base:
+                return []
+            matched = []
+            for src in valid_sources:
+                src_base = _norm_basename(str(src.get("Path") or ""))
+                src_name = _norm_basename(str(src.get("Name") or ""))
+                if target_base == src_base or (src_name and target_base == src_name):
+                    matched.append(src)
+            if len(matched) == 1:
+                return [s for s in matched[0]["MediaStreams"] if isinstance(s, dict)]
+            return []
+
     streams = emby_item.get("MediaStreams")
     if isinstance(streams, list):
         return [s for s in streams if isinstance(s, dict)]
@@ -350,19 +399,25 @@ def apply_avdvplus_badges_from_item(
     video_cur: Any,
     kodi_file_id: int,
     emby_item: dict[str, Any],
+    file_hint: str = "",
 ) -> bool:
-    """Update `strHdrType`/`strHdrTypeAlt`/`strDvProfile`/`strAudioProfile` in-place for `kodi_file_id`."""
+    """Fill missing `strHdrType`/`strHdrTypeAlt`/`strDvProfile`/`strAudioProfile` in-place.
+
+    Strictly fill-missing-only (never overwrites populated badge columns) and matches
+    audio tracks consistently with `core/common.py` (`Type in ('Audio', 'Default')`)
+    with codec verification to avoid track-alignment drift.
+    """
     if not config.is_enabled("ce_avdvplus_badges"):
         return False
     if not has_avdvplus_streamdetails_columns(video_cur):
         return False
 
-    raw_streams = _extract_item_media_streams(emby_item)
+    raw_streams = _extract_item_media_streams(emby_item, file_hint=file_hint)
     if not raw_streams:
         return False
 
     raw_videos = [s for s in raw_streams if str(s.get("Type") or "").lower() == "video"]
-    raw_audios = [s for s in raw_streams if str(s.get("Type") or "").lower() == "audio"]
+    raw_audios = [s for s in raw_streams if str(s.get("Type") or "").lower() in ("audio", "default")]
 
     existing_rows = video_cur.execute(
         "SELECT rowid, iStreamType, strHdrType, strHdrTypeAlt, strDvProfile, strAudioCodec, strAudioProfile "
@@ -373,32 +428,56 @@ def apply_avdvplus_badges_from_item(
         return False
 
     v_idx = 0
-    a_idx = 0
+    used_audio_indices: set[int] = set()
+    next_audio_pos = 0
     changed = False
 
     for rowid, stype, cur_hdr, cur_alt, cur_dv, cur_acodec, cur_aprof in existing_rows:
         if stype == 0 and v_idx < len(raw_videos):
             enriched = enrich_video_stream(raw_videos[v_idx], {"hdrtype": cur_hdr or ""})
             v_idx += 1
-            new_hdr = enriched.get("hdrtype") or cur_hdr
-            new_alt = enriched.get("ce_hdr_alt") or cur_alt
-            new_dv = enriched.get("ce_dv_profile") or cur_dv
+            # Fill missing badge fields only; preserve already populated values
+            new_hdr = cur_hdr or enriched.get("hdrtype")
+            new_alt = cur_alt or enriched.get("ce_hdr_alt")
+            new_dv = cur_dv or enriched.get("ce_dv_profile")
             if (new_hdr or "") != (cur_hdr or "") or (new_alt or "") != (cur_alt or "") or (new_dv or "") != (cur_dv or ""):
                 video_cur.execute(
                     "UPDATE streamdetails SET strHdrType = ?, strHdrTypeAlt = ?, strDvProfile = ? WHERE rowid = ?",
                     (new_hdr or None, new_alt or None, new_dv or None, rowid),
                 )
                 changed = True
-        elif stype == 1 and a_idx < len(raw_audios):
-            raw_a = raw_audios[a_idx]
-            a_idx += 1
+        elif stype == 1 and raw_audios:
+            if cur_aprof:
+                # Track already has a populated audio profile; advance cursor if aligned
+                if next_audio_pos < len(raw_audios):
+                    used_audio_indices.add(next_audio_pos)
+                    next_audio_pos += 1
+                continue
+            cur_norm = _norm_audio_codec(cur_acodec or "")
+            matched_idx: int | None = None
+            if next_audio_pos < len(raw_audios) and next_audio_pos not in used_audio_indices:
+                cand_norm = _norm_audio_codec(str(raw_audios[next_audio_pos].get("Codec") or ""))
+                if not cur_norm or not cand_norm or cur_norm == cand_norm:
+                    matched_idx = next_audio_pos
+            if matched_idx is None and cur_norm:
+                for idx, raw_a in enumerate(raw_audios):
+                    if idx in used_audio_indices:
+                        continue
+                    if _norm_audio_codec(str(raw_a.get("Codec") or "")) == cur_norm:
+                        matched_idx = idx
+                        break
+            if matched_idx is None:
+                continue
+            used_audio_indices.add(matched_idx)
+            next_audio_pos = max(next_audio_pos, matched_idx + 1)
+            raw_a = raw_audios[matched_idx]
             codec_hint = cur_acodec or str(raw_a.get("Codec") or "").lower()
             enriched = enrich_audio_stream(raw_a, {"codec": codec_hint})
-            new_aprof = enriched.get("ce_audio_profile") or cur_aprof
-            if (new_aprof or "") != (cur_aprof or ""):
+            new_aprof = enriched.get("ce_audio_profile") or ""
+            if new_aprof:
                 video_cur.execute(
                     "UPDATE streamdetails SET strAudioProfile = ? WHERE rowid = ?",
-                    (new_aprof or None, rowid),
+                    (new_aprof, rowid),
                 )
                 changed = True
 
@@ -406,37 +485,66 @@ def apply_avdvplus_badges_from_item(
 
 
 def backfill_avdvplus_badges(
-    candidates: Sequence[tuple[str, int]],
-    fetch_items_fn: Callable[[list[str]], list[dict[str, Any]]],
-    apply_batch_fn: Callable[[list[tuple[int, dict[str, Any]]]], int],
+    candidates: Sequence[tuple[Any, ...]],
+    fetch_items_fn: Callable[[list[str]], list[dict[str, Any]] | None],
+    apply_batch_fn: Callable[[list[tuple[Any, ...]]], int],
     batch_size: int = 100,
     progress_cb: Callable[[int, int, int], bool | None] | None = None,
 ) -> dict[str, int]:
     """Incrementally fetch Emby stream metadata in batches and apply badges without holding DB locks over HTTP."""
     total = len(candidates)
     if total == 0:
-        return {"candidates": 0, "processed": 0, "updated": 0, "cancelled": 0}
+        return {
+            "candidates": 0,
+            "processed": 0,
+            "fetched": 0,
+            "updated": 0,
+            "missing": 0,
+            "failed": 0,
+            "cancelled": 0,
+        }
 
     step = max(1, int(batch_size))
     processed = 0
+    fetched = 0
     updated = 0
+    missing = 0
+    failed = 0
     cancelled = 0
 
     for i in range(0, total, step):
         chunk = candidates[i : i + step]
-        id_to_file = {str(eid): int(fid) for eid, fid in chunk}
-        items = fetch_items_fn(list(id_to_file.keys())) or []
-        matched_batch: list[tuple[int, dict[str, Any]]] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            eid = str(item.get("Id") or "")
-            fid = id_to_file.get(eid)
-            if fid is not None:
-                matched_batch.append((fid, item))
+        id_to_meta: dict[str, tuple[int, str]] = {}
+        for entry in chunk:
+            eid = str(entry[0])
+            fid = int(entry[1])
+            hint = str(entry[2]) if len(entry) > 2 and entry[2] else ""
+            id_to_meta[eid] = (fid, hint)
 
-        if matched_batch:
-            updated += int(apply_batch_fn(matched_batch))
+        try:
+            items = fetch_items_fn(list(id_to_meta.keys()))
+        except Exception:
+            items = None
+
+        if items is None:
+            failed += len(chunk)
+        else:
+            returned_ids: set[str] = set()
+            matched_batch: list[tuple[int, dict[str, Any], str]] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                eid = str(item.get("Id") or "")
+                meta = id_to_meta.get(eid)
+                if meta is not None and eid not in returned_ids:
+                    returned_ids.add(eid)
+                    matched_batch.append((meta[0], item, meta[1]))
+
+            fetched += len(returned_ids)
+            missing += max(0, len(id_to_meta) - len(returned_ids))
+
+            if matched_batch:
+                updated += int(apply_batch_fn(matched_batch))
 
         processed += len(chunk)
         if progress_cb is not None:
@@ -448,6 +556,9 @@ def backfill_avdvplus_badges(
     return {
         "candidates": total,
         "processed": processed,
+        "fetched": fetched,
         "updated": updated,
+        "missing": missing,
+        "failed": failed,
         "cancelled": cancelled,
     }

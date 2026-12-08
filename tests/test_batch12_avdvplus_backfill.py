@@ -75,10 +75,10 @@ class TestAvdvplusBadgeBackfill(unittest.TestCase):
             )
 
             strict = stream_meta.find_avdvplus_backfill_candidates(econ.cursor(), vcon.cursor(), include_broad=False)
-            self.assertEqual(strict, [("m101", 101)])
+            self.assertEqual(strict, [("m101", 101, "")])
 
             broad = stream_meta.find_avdvplus_backfill_candidates(econ.cursor(), vcon.cursor(), include_broad=True)
-            self.assertEqual(set(broad), {("m101", 101), ("m102", 102)})
+            self.assertEqual(set(broad), {("m101", 101, ""), ("m102", 102, "")})
 
             emby_payload = {
                 "Id": "m101",
@@ -150,7 +150,18 @@ class TestAvdvplusBadgeBackfill(unittest.TestCase):
             progress_cb=lambda done, total, upd: False,
         )
         self.assertEqual(fetched_batches, [["1", "2"]])
-        self.assertEqual(res, {"candidates": 4, "processed": 2, "updated": 2, "cancelled": 1})
+        self.assertEqual(
+            res,
+            {
+                "candidates": 4,
+                "processed": 2,
+                "fetched": 2,
+                "updated": 2,
+                "missing": 0,
+                "failed": 0,
+                "cancelled": 1,
+            },
+        )
 
     def test_dashboard_surfaces_badge_backfill_action(self) -> None:
         report = {

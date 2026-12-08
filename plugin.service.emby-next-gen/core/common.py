@@ -1544,6 +1544,7 @@ def swap_mediasources(Item):
                         break
 
 def add_multiversion(Item, EmbyType, Library, SQLs, EmbyMusicArtistIds, EmbyMusicGenreIds):
+    MovieDefaultSource = Item['MediaSources'][0] # [CE-OPT] Track source metadata for HDR/REMUX scoring
     if Item['MediaSources'][0]['KodiStreams']['Video']:
         MovieDefault = (False, Item['MediaSources'][0]['KodiStreams']['Video'][0]['width'], Item['KodiFileId'], Item['KodiPathId'], Item['KodiPath'])
     else:
@@ -1625,8 +1626,9 @@ def add_multiversion(Item, EmbyType, Library, SQLs, EmbyMusicArtistIds, EmbyMusi
             # Change default movie version to highest resolution / preferred local SMB
             if utils.SyncHighestResolutionAsDefault:
                 CandWidth = MediaSource['KodiStreams']['Video'][0]['width'] if MediaSource['KodiStreams']['Video'] else 0
-                if ce_strm.should_prefer_movie_version(ItemReferenced['KodiPath'], CandWidth, MovieDefault[4], MovieDefault[1]): # [CE-OPT] Fix unprobed STRM default lock & prefer SMB
+                if ce_strm.should_prefer_movie_version(ItemReferenced['KodiPath'], CandWidth, MovieDefault[4], MovieDefault[1], cand_source=MediaSource, cur_source=MovieDefaultSource): # [CE-OPT] Fix unprobed STRM default lock & prefer SMB/HDR
                     MovieDefault = (True, CandWidth, ItemReferenced['KodiFileId'], ItemReferenced['KodiPathId'], ItemReferenced['KodiPath'])
+                    MovieDefaultSource = MediaSource
 
             # Change default movie version to local content
             if utils.SyncLocalOverPlugins:
