@@ -18,6 +18,7 @@
 | Batch 7 | YoEmby 健康体检分页卡片仪表盘（方案 3） | 新增 `resources/skins/default/1080i/script-yoemby-health.xml`（非 YoPlayer 皮肤兜底 XML；零改动既有上游 Python 文件） | `ce_opt/yoemby_health_dashboard.py`, 升级 `ce_opt/maintenance.py` | 自动匹配 YoPlayer 皮肤同名厚磨砂覆写窗口，非 YoPlayer 皮肤无缝回退至兜底 XML | 接入 `open_health_dashboard(...)` 3 页 × 2×2 分页卡片仪表盘，直接构造结构化 `report_data` 并保留 `raw_text` 供「查看原始报告」使用；绑定 `fix_missing_streams` / `clean_rollback` / `rebuild_index` / `refresh` 回调并在维护后自动刷新卡片与原始报告；精确拆分「Emby 总缺流」与「本机可回填」指标避免未播 STRM 误报；严格遵循控件 ID（`1001`/`1002`/`1003`/`1009`/`1101`-`1103`/`2000`/`3001`/`3002`）、`YoEmby.Page` 与 `ListItem` 属性契约 |
 | Batch 8 (`7bdf566`) | 方案 A 10-Foot 弹窗统一收口与体检交互精修 | `resources/skins/default/1080i/script-yoemby-health.xml`, `script-emby-connect-{server,server-manual,login,login-manual,users}.xml`, `script-emby-resume.xml`, `script-emby-context.xml`; `dialogs/{loginconnect,loginmanual,servermanual}.py`（各 +1 行输入框中性字色） | 精修 `ce_opt/yoemby_health_dashboard.py` | 全皮肤通用中性黑曜石底板 + 高对比纯白聚焦；YoPlayer 皮肤同名 XML 覆写优先级保持 100% 不变 | 修正体检仪表盘底部按键文案错位（`顶部标签 / 翻页键切页`）并补齐只读卡片轻提示；兜底 `script-yoemby-health.xml` 补齐 `YoEmby.Page` 持久当前页白条、`tone` 语义色与 `meter_step` 进度条；彻底清除 6 个旧弹窗的 Emby 亮绿（`#52b54b`/`#388e3c`）与 `easin="out"` 拼写错误，修复 `connect-server.xml` 236 行非法 `&gt;`、修复 `connect-login.xml` 1.54:1 不可见说明文字（提升至 `#9AA4B2`）、拓宽 `resume.xml` 至 480px 并全面禁用左右键误关（`noop`）；单测 47/47 通过 |
 | Batch 9 | 设置页 Clarify + Distill（100% 帮助覆盖与轻装联动精简） | `resources/settings.xml`, `en_gb`/`zh_cn` `strings.po`（新增 `#33920`–`#33953`） | —（纯原生 Kodi `settings.xml` `<dependency>` 与多语言词条） | 隐藏项全部绑定 `ce_lite_mode=false` 原生可见性依赖，关闭轻装模式即 100% 恢复显示，不改任何设置 ID 与默认值 | 全部 6 个可见分页 90 项设置实现 **100% 中英文 `label` + `help` 覆盖**（原缺失 32 项→0 项，并修复上游 `databasevacuummanual` 6 位错号 `334078`）；`YoEmby 优化` 拆分为「核心优化与维护（4 项）」与「进阶与专家调优（7 项）」；消歧义 `界面 → 通知` 两处重名「消息显示时长」为「常规通知显示时长 / 新内容提醒显示时长」；`animateicon`/`refreshskin`/`skinreload` 下沉 L3 专家级（`界面` L0 杂项清零）；轻装模式下自动隐藏已被屏蔽的 7 个右键项、`skipintroembuarydesign` 及客厅高危物理删片 3 项，明确 `AutoSelectHighestResolution` 与多版本策略优先级；单测 51/51 通过 |
+| Batch 10–14 (`v12.4.24-ce.7`) | 轻装根目录直达体检、指纹跨重启持久化、孤儿缩略图清理、存量 `avdvplus` 徽标补全、HDR/REMUX 多版本优选与 Kodi 缓冲只读体检 | `helper/pluginmenu.py`, `hooks/webservice.py`, `dialogs/loginmanual.py`, `database/library.py`, `hooks/monitor.py`, `core/common.py`, `en_gb`/`zh_cn` `strings.po`, `1080i/script-emby-connect-login.xml`, `1080i/script-yoemby-health.xml` | 升级 `ce_opt/lite.py`, `ce_opt/sync_fast.py`, `ce_opt/stream_meta.py`, `ce_opt/strm.py`, `ce_opt/maintenance.py`, `ce_opt/yoemby_health_dashboard.py` | 全功能受 `ce_enabled` / `ce_lite_mode` / `ce_sync_fingerprint` / `ce_avdvplus_badges` 原生开关控制；清理与补全均需用户二次确认 | 轻装根目录精简并直达「YoEmby 健康体检」；全量补齐中文翻译与英文面板 i18n；同步指纹支持两阶段事务确认后原子持久化（`ce_fingerprints.json.gz`）且含多版本策略签名与墓碑防复活；新增 `Textures13.db` 无引用孤儿缩略图只读审计与安全清理；新增老库 `avdvplus` 徽标一键增量补全（仅补空列、多版本按文件名校验防覆写、支持 `Default` 音频轨与 HTTP 状态核验）；多版本选源纳入 `DV > HDR10+ > HDR/HLG > SDR` 与 `REMUX` 优先；新增 Kodi 21 `curlclienttimeout` 与 `filecache.*` 只读体检；经 Codex 深度审查修复全部 2 P1 + 10 P2；单测 86/86 通过 |
 
 ---
 
@@ -76,3 +77,15 @@
 在 CoreELEC 使用真实 Emby 响应和独立的 Thumbnails 目录运行原缓存写入路径，同源五图下载与落盘体积由 3,721,341 字节降到 1,682,783 字节。海报由 2000px 变为 800px，下载由 1,153,251 降到 219,407 字节。ClearLogo PNG 前后逐字节相同，深浅背景各 1,722 个已知透明像素全部显示原背景，Disc 维持 PNG 透明通道。首次生成不同尺寸样本的请求均更慢，因此本次只确认体积效益。
 
 守卫 59 项测试通过，插件继续使用 12.4.24，215 项运行成员与候选清单逐文件一致。停态备份在替换前完成验证。Kodi 启动后核对用户配置，文件差异仅同插件自行更新的同步时刻字段。
+
+---
+
+## CoreELEC 实测验收快照（2026-12-08，`v12.4.24-ce.7`）
+
+- **部署方式**：`scripts/deploy_to_ce.ps1`（护栏检查 + **86/86** 单测通过，自动远端备份旧版插件，零触碰 YoPlayer 皮肤与用户 `settings.xml`/`guisettings.xml`/`advancedsettings.xml`）。
+- **日志与运行状态**：`kodi.log` 中 `EMBY` / `ce_opt` / `yoemby` 错误与警告为 **0 条**；`Server Online` 正常上线；重启稳定后常驻 `VmRSS` 为 **521.3 MB**（`533,816 kB`）。
+- **实机只读体检验证**：
+  - 顶部摘要：`总存储 1.63 GB · 增量索引 8 / 8 健康 · 3 项可优化`；
+  - 孤儿缩略图扫描：`orphan_thumbs_scan_ok=True`，`Thumbnails/` 13,788 个文件均被 `Textures13.db` 正常引用（`orphan_thumbs_files=0`，0 误判）；
+  - 存量 `avdvplus` 徽标扫描：精准识别 **1,521 条**缺失 DV Profile / 无损音轨 Profile 的历史条目（已有 DV 36 / 音频 317），可在健康体检面板一键原地增量补全；
+  - Kodi 21 缓冲与超时只读体检：准确检出 `curlclienttimeout=5s` 偏短与 `filecache=64MB`（`buffermode=4`）偏保守并给出只读建议，未对用户配置做任何修改。
