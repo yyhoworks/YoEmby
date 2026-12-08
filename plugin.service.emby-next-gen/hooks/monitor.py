@@ -683,7 +683,8 @@ def ShutDown():
     SettingsChangedEvent.set()
     SystemEventsQueue.put("QUIT")
     SystemScansQueue.put("QUIT")
-    # [CE-OPT] Cancel any pending widget debounce timers cleanly on shutdown
+    # [CE-OPT] Cancel any pending widget debounce timers & flush dirty fingerprints on shutdown
     from ce_opt import sync_fast as ce_sync_fast
     ce_sync_fast.widget_debouncer.cancel_all()
+    ce_sync_fast.save_fingerprints()
     xbmc.log("EMBY.hooks.monitor: Exit Emby-next-gen", 1) # LOGINFO

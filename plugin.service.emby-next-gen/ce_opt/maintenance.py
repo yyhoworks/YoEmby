@@ -9,10 +9,14 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
 from . import config, db_opt, stream_heal, sync_fast, yoemby_health_dashboard
+
+_THUMB_HEX_DIRS = frozenset("0123456789abcdef")
+_DEFAULT_ORPHAN_MIN_AGE_SEC = 3600.0
 
 
 def _dir_size_and_count(path: str | Path) -> tuple[int, int]:
@@ -52,6 +56,109 @@ def _connect_ro(path: str | Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
 
 
+def find_orphan_thumbnails(
+    textures_db_path: str | Path,
+    thumbnails_dir: str | Path,
+    min_age_sec: float = _DEFAULT_ORPHAN_MIN_AGE_SEC,
+) -> tuple[bool, list[Path], int]:
+    """Read-only scan for orphaned thumbnail files under `[0-9a-f]/` not referenced in Textures13.db.
+
+    Safety guarantees:
+    - Refuses to classify orphans (returns scan_ok=False) unless Textures13.db opens read-only
+      and contains at least one valid `cachedurl` row.
+    - Scans ONLY standard single-hex-char Kodi hash subdirectories (`0`..`f`), never `Video/`
+      or custom folders, and never follows symlinks.
+    - Skips files modified within `min_age_sec` (default 1 hour) to avoid racing Kodi's
+      asynchronous texture cache commits.
+    """
+    if not textures_db_path or not thumbnails_dir:
+        return False, [], 0
+    tex_path = Path(textures_db_path)
+    thumb_root = Path(thumbnails_dir)
+    if not tex_path.is_file() or not thumb_root.is_dir():
+        return False, [], 0
+
+    referenced: set[str] = set()
+    con = None
+    try:
+        con = _connect_ro(tex_path)
+        cur = con.cursor()
+        for (cached_url,) in cur.execute(
+            "SELECT cachedurl FROM texture WHERE cachedurl IS NOT NULL AND cachedurl != ''"
+        ):
+            norm = str(cached_url).replace("\\", "/").lstrip("/").lower()
+            if norm:
+                referenced.add(norm)
+    except sqlite3.Error:
+        return False, [], 0
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    if not referenced:
+        return False, [], 0
+
+    cutoff = time.time() - max(0.0, float(min_age_sec))
+    orphans: list[Path] = []
+    orphan_bytes = 0
+    try:
+        subentries = list(os.scandir(thumb_root))
+    except OSError:
+        return False, [], 0
+
+    for sub in subentries:
+        if sub.is_symlink() or not sub.is_dir():
+            continue
+        sub_low = sub.name.lower()
+        if len(sub_low) != 1 or sub_low not in _THUMB_HEX_DIRS:
+            continue
+        try:
+            files = list(os.scandir(sub.path))
+        except OSError:
+            continue
+        for entry in files:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            rel = f"{sub_low}/{entry.name.lower()}"
+            if rel in referenced:
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if min_age_sec > 0 and st.st_mtime > cutoff:
+                continue
+            orphans.append(Path(entry.path))
+            orphan_bytes += int(st.st_size)
+
+    return True, orphans, orphan_bytes
+
+
+def safe_clear_orphan_thumbnails(
+    textures_db_path: str | Path,
+    thumbnails_dir: str | Path,
+    min_age_sec: float = _DEFAULT_ORPHAN_MIN_AGE_SEC,
+) -> tuple[bool, int, int]:
+    """Re-scan and delete only verified orphan thumbnails after explicit user confirmation."""
+    scan_ok, orphans, _ = find_orphan_thumbnails(textures_db_path, thumbnails_dir, min_age_sec=min_age_sec)
+    if not scan_ok:
+        return False, 0, 0
+    deleted = 0
+    freed = 0
+    for fpath in orphans:
+        try:
+            sz = fpath.stat().st_size
+            fpath.unlink()
+            deleted += 1
+            freed += int(sz)
+        except OSError:
+            pass
+    return True, deleted, freed
+
+
 def collect_health_report(
     emby_db_path: str | Path = "",
     video_db_path: str | Path = "",
@@ -75,6 +182,7 @@ def collect_health_report(
     temp_sz, temp_cnt = _dir_size_and_count(temp_dir)
     rb_sz, rb_cnt = _dir_size_and_count(rollback_dir)
     thumb_sz, thumb_cnt = _dir_size_and_count(thumbnails_dir)
+    orphan_ok, orphan_list, orphan_bytes = find_orphan_thumbnails(textures_db_path, thumbnails_dir)
     report["storage"] = {
         "emby_db_bytes": _file_size(emby_db_path),
         "video_db_bytes": _file_size(video_db_path),
@@ -85,6 +193,9 @@ def collect_health_report(
         "rollback_files": rb_cnt,
         "thumbnails_bytes": thumb_sz,
         "thumbnails_files": thumb_cnt,
+        "orphan_thumbs_scan_ok": orphan_ok,
+        "orphan_thumbs_files": len(orphan_list),
+        "orphan_thumbs_bytes": orphan_bytes,
     }
 
     missing_kodi_file_ids: set[int] = set()
@@ -204,7 +315,13 @@ def format_health_report(report: dict[str, Any]) -> str:
         f"  MyVideos DB : {_fmt_mb(st.get('video_db_bytes', 0))}",
         f"  Emby DB     : {_fmt_mb(st.get('emby_db_bytes', 0))}",
         f"  Textures DB : {_fmt_mb(st.get('textures_db_bytes', 0))}",
-        f"  Thumbnails  : {_fmt_mb(st.get('thumbnails_bytes', 0))} ({st.get('thumbnails_files', 0)} 文件)",
+        f"  Thumbnails  : {_fmt_mb(st.get('thumbnails_bytes', 0))} ({st.get('thumbnails_files', 0)} 文件"
+        + (
+            f"，含孤儿图 {st.get('orphan_thumbs_files', 0)} 个 / {_fmt_mb(st.get('orphan_thumbs_bytes', 0))}"
+            if st.get("orphan_thumbs_scan_ok")
+            else ""
+        )
+        + ")",
         f"  addon temp/ : {_fmt_mb(st.get('temp_bytes', 0))} ({st.get('temp_files', 0)} 文件)",
         f"  rollback/   : {_fmt_mb(st.get('rollback_bytes', 0))} ({st.get('rollback_files', 0)} 文件)",
         "",
@@ -218,7 +335,7 @@ def format_health_report(report: dict[str, Any]) -> str:
         f"  书签表行数    : {vdb.get('bookmarks_total', 0)}",
         "",
         "[3] 本次会话优化统计",
-        f"  增量指纹跳过重复重写 : {rt.get('fingerprint_skipped', 0)} 次 (实际写入 {rt.get('fingerprint_written', 0)} 次)",
+        f"  增量指纹跳过重复重写 : {rt.get('fingerprint_skipped', 0)} 次 (实际写入 {rt.get('fingerprint_written', 0)} 次 · 跨重启加载 {rt.get('fingerprint_loaded', 0)} 条)",
         f"  WebSocket 事件合并   : 收到 {rt.get('ws_events_received', 0)} 次 -> 合并派发 {rt.get('ws_batches_flushed', 0)} 批",
         f"  Widget 刷新防抖合并  : 拦截 {rt.get('widget_refreshes_coalesced', 0)} 次 / 执行 {rt.get('widget_refreshes_executed', 0)} 次",
         f"  STRM 播后自愈补齐    : {rt.get('strm_healed_session', 0)} 条",
@@ -302,6 +419,9 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
     db_total_b = vid_b + emby_b + tex_b
     thumbs_b = int(st.get("thumbnails_bytes", 0))
     thumbs_files = int(st.get("thumbnails_files", 0))
+    orphan_files = int(st.get("orphan_thumbs_files", 0))
+    orphan_b = int(st.get("orphan_thumbs_bytes", 0))
+    has_orphan_thumbs = orphan_files > 0
     temp_b = int(st.get("temp_bytes", 0))
     temp_files = int(st.get("temp_files", 0))
     rb_b = int(st.get("rollback_bytes", 0))
@@ -337,7 +457,12 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
     audio_cnt = int(vdb.get("audio_profile_populated", 0))
 
     has_rollback = rb_files > 0 or rb_b > 0
-    optimizable = (1 if healable > 0 else 0) + (1 if has_rollback else 0) + (1 if idx_exp > 0 and idx_cur < idx_exp else 0)
+    optimizable = (
+        (1 if healable > 0 else 0)
+        + (1 if has_rollback else 0)
+        + (1 if has_orphan_thumbs else 0)
+        + (1 if idx_exp > 0 and idx_cur < idx_exp else 0)
+    )
 
     idx_summary = f"增量索引 {idx_label} 健康" if idx_ok else (f"增量索引 {idx_label}" if idx_exp > 0 else "索引未检测")
     opt_summary = f"{optimizable} 项可优化" if optimizable > 0 else "全部健康"
@@ -352,10 +477,16 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
         {
             "title": "Thumbnails 缩略图缓存",
             "value": _fmt_mb(thumbs_b),
-            "detail": f"{thumbs_files:,} 个文件 · 占总存储 {thumbs_pct:.1f}%",
-            "badge": "正常缓存",
-            "tone": "info",
+            "detail": (
+                f"{thumbs_files:,} 文件 · 含 {orphan_files:,} 个孤儿图 ({_fmt_mb(orphan_b)})"
+                if has_orphan_thumbs
+                else f"{thumbs_files:,} 个文件 · 占总存储 {thumbs_pct:.1f}%"
+            ),
+            "badge": "可瘦身" if has_orphan_thumbs else "正常缓存",
+            "tone": "warn" if has_orphan_thumbs else "info",
             "percent": max(10.0, thumbs_pct) if thumbs_b > 0 else 0,
+            "action_id": "clean_orphan_thumbs" if has_orphan_thumbs else "",
+            "action_label": "按确定：清理无引用孤儿缩略图 ›" if has_orphan_thumbs else "",
         },
         {
             "title": "Kodi & Emby 数据库",
@@ -481,6 +612,33 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
         heal_card_pct = 100
         heal_card_action_label = "按确定：再次核对本机记录 ›"
 
+    if not has_rollback and has_orphan_thumbs:
+        cleanup_card = {
+            "title": "维护 2 · 清理孤儿缩略图",
+            "value": f"释放 {_fmt_mb(orphan_b)}",
+            "detail": f"仅移除 Textures13.db 无引用的 {orphan_files:,} 个孤儿文件",
+            "badge": "安全瘦身",
+            "tone": "warn",
+            "percent": 30,
+            "action_id": "clean_orphan_thumbs",
+            "action_label": "按确定：立即清理孤儿缩略图 ›",
+        }
+    else:
+        cleanup_card = {
+            "title": "维护 2 · 清理 rollback/ 备份",
+            "value": f"释放 {_fmt_mb(rb_b)}" if has_rollback else "无需清理",
+            "detail": (
+                f"安全移除 {rb_files:,} 个旧插件历史文件"
+                if has_rollback
+                else "rollback/ 与孤儿缩略图均已清空"
+            ),
+            "badge": "安全清理" if has_rollback else "已清空",
+            "tone": "warn" if has_rollback else "ok",
+            "percent": 30 if has_rollback else 100,
+            "action_id": "clean_rollback",
+            "action_label": "按确定：立即清理备份 ›",
+        }
+
     action_cards = [
         {
             "title": "维护 1 · 批量补齐 STRM 缺流",
@@ -492,16 +650,7 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
             "action_id": "fix_missing_streams",
             "action_label": heal_card_action_label,
         },
-        {
-            "title": "维护 2 · 清理 rollback/ 备份",
-            "value": f"释放 {_fmt_mb(rb_b)}" if has_rollback else "无需清理",
-            "detail": f"安全移除 {rb_files:,} 个旧插件历史文件" if has_rollback else "rollback/ 目录当前已为空",
-            "badge": "安全清理" if has_rollback else "已清空",
-            "tone": "warn" if has_rollback else "ok",
-            "percent": 30 if has_rollback else 100,
-            "action_id": "clean_rollback",
-            "action_label": "按确定：立即清理备份 ›",
-        },
+        cleanup_card,
         {
             "title": "维护 3 · 核对 / 补建增量索引",
             "value": idx_label,
@@ -612,6 +761,29 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
             _, freed = safe_clear_rollback(rollback_dir)
             dlg.ok("YoEmby 清理完成", f"已清理 rollback/，释放 {_fmt_mb(freed)}。")
 
+    def _run_clean_orphan_thumbs() -> None:
+        scan_ok, orphans, orphan_b = find_orphan_thumbnails(tex_db, thumbs_dir)
+        if not scan_ok:
+            dlg.ok("YoEmby 维护", "未能读取 Textures13.db，为确保安全已跳过孤儿缩略图清理。")
+            return
+        if not orphans:
+            dlg.ok("YoEmby 维护", "未发现无引用的孤儿缩略图文件，无需清理。")
+            return
+        if dlg.yesno(
+            "YoEmby 孤儿缩略图清理确认",
+            f"检测到 {len(orphans):,} 个 Textures13.db 已无引用的孤儿缩略图（共 {_fmt_mb(orphan_b)}）。\n"
+            "仅清理 1 小时前生成的无主缓存，绝不影响正在使用的海报与背景。确定清理吗？",
+        ):
+            prog = xbmcgui.DialogProgressBG()
+            prog.create("YoEmby", "正在清理无引用孤儿缩略图…")
+            try:
+                prog.update(50)
+                _, deleted, freed = safe_clear_orphan_thumbnails(tex_db, thumbs_dir)
+                prog.update(100)
+            finally:
+                prog.close()
+            dlg.ok("YoEmby 清理完成", f"已清理 {deleted:,} 个孤儿缩略图，释放 {_fmt_mb(freed)}。")
+
     def _run_rebuild_index() -> None:
         if not server_id:
             dlg.ok("YoEmby 维护", "未连接 Emby 服务器，请先在「连接」页登录后重试。")
@@ -640,6 +812,7 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
             actions={
                 "fix_missing_streams": _run_fix_missing_streams,
                 "clean_rollback": _run_clean_rollback,
+                "clean_orphan_thumbs": _run_clean_orphan_thumbs,
                 "rebuild_index": _run_rebuild_index,
                 "refresh": _collect_bundle,
             },

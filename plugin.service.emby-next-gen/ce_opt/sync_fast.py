@@ -8,25 +8,35 @@ is actually queued).
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
+import os
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Callable
 
 from . import config
 
 # Bounded LRU cache: (server_id, item_id) -> sha1 hex digest
 _MAX_FINGERPRINTS = 25000
+_FP_SCHEMA_VERSION = 2
+_FP_DEFAULT_SPECIAL_PATH = "special://profile/addon_data/plugin.service.emby-next-gen/ce_fingerprints.json.gz"
 _FP_LOCK = threading.Lock()
 _FINGERPRINTS: OrderedDict[tuple[str, str], str] = OrderedDict()
+_FP_STORE_PATH: Path | None = None
+_FP_LOADED: bool = False
+_FP_DIRTY: bool = False
 
 # Stats counters (used by maintenance diagnostics & tests)
 _STATS_LOCK = threading.Lock()
 _STATS = {
     "fingerprint_skipped": 0,
     "fingerprint_written": 0,
+    "fingerprint_loaded": 0,
+    "fingerprint_saved": 0,
     "ws_events_received": 0,
     "ws_batches_flushed": 0,
     "widget_refreshes_coalesced": 0,
@@ -48,11 +58,122 @@ def get_stats() -> dict[str, int]:
 
 def reset_state() -> None:
     """Clear caches and counters (used on full resync or unit tests)."""
+    global _FP_STORE_PATH, _FP_LOADED, _FP_DIRTY
     with _FP_LOCK:
         _FINGERPRINTS.clear()
+        _FP_STORE_PATH = None
+        _FP_LOADED = False
+        _FP_DIRTY = False
     with _STATS_LOCK:
         for k in list(_STATS):
             _STATS[k] = 0
+
+
+def configure_fingerprint_store(path: str | Path | None) -> None:
+    """Set explicit persistence path for fingerprints (useful in tests/CLI)."""
+    global _FP_STORE_PATH, _FP_LOADED
+    with _FP_LOCK:
+        _FP_STORE_PATH = Path(path) if path else None
+        _FP_LOADED = False
+
+
+def _resolve_store_path(path: str | Path | None = None) -> Path | None:
+    if path:
+        return Path(path)
+    if _FP_STORE_PATH is not None:
+        return _FP_STORE_PATH
+    try:
+        import xbmcvfs  # type: ignore
+
+        resolved = xbmcvfs.translatePath(_FP_DEFAULT_SPECIAL_PATH)
+        return Path(resolved) if resolved else None
+    except Exception:
+        return None
+
+
+def load_fingerprints(path: str | Path | None = None) -> int:
+    """Load persisted item fingerprints from gzip-compressed JSON if available."""
+    global _FP_LOADED
+    if not config.is_enabled("ce_sync_fingerprint"):
+        return 0
+    store_path = _resolve_store_path(path)
+    with _FP_LOCK:
+        _FP_LOADED = True
+    if store_path is None or not store_path.is_file():
+        return 0
+
+    try:
+        with gzip.open(store_path, "rt", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return 0
+
+    if not isinstance(data, dict) or data.get("v") != _FP_SCHEMA_VERSION:
+        return 0
+    entries = data.get("items")
+    if not isinstance(entries, list):
+        return 0
+
+    loaded = 0
+    with _FP_LOCK:
+        for entry in entries:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+                continue
+            sid, iid, digest = entry
+            if not sid or not iid or not isinstance(digest, str):
+                continue
+            key = (str(sid), str(iid))
+            # Never overwrite a newer in-memory digest from the current session
+            if key not in _FINGERPRINTS:
+                _FINGERPRINTS[key] = digest
+                loaded += 1
+        while len(_FINGERPRINTS) > _MAX_FINGERPRINTS:
+            _FINGERPRINTS.popitem(last=False)
+
+    if loaded:
+        _inc_stat("fingerprint_loaded", loaded)
+    return loaded
+
+
+def _ensure_loaded() -> None:
+    if not _FP_LOADED:
+        load_fingerprints()
+
+
+def save_fingerprints(path: str | Path | None = None, force: bool = False) -> bool:
+    """Atomically persist item fingerprints to disk when dirty."""
+    global _FP_DIRTY
+    if not config.is_enabled("ce_sync_fingerprint"):
+        return False
+    store_path = _resolve_store_path(path)
+    if store_path is None:
+        return False
+
+    with _FP_LOCK:
+        if not force and not _FP_DIRTY:
+            return False
+        snapshot = [[sid, iid, digest] for (sid, iid), digest in _FINGERPRINTS.items()]
+        _FP_DIRTY = False
+
+    payload = {"v": _FP_SCHEMA_VERSION, "items": snapshot}
+    tmp_path = store_path.with_suffix(store_path.suffix + f".{os.getpid()}.tmp")
+    try:
+        store_path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(tmp_path, "wt", encoding="utf-8", compresslevel=3) as fh:
+            json.dump(payload, fh, separators=(",", ":"), ensure_ascii=True)
+        os.replace(tmp_path, store_path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        with _FP_LOCK:
+            _FP_DIRTY = True
+        return False
+
+    _inc_stat("fingerprint_saved")
+    return True
 
 
 def compute_item_fingerprint(item: dict[str, Any]) -> str:
@@ -163,6 +284,8 @@ def compute_item_fingerprint(item: dict[str, Any]) -> str:
         "MediaSources": media_sources_sig,
         "Chapters": chapters_top,
         "UserData": userdata_sig,
+        "_ce_avdv": bool(config.is_enabled("ce_avdvplus_badges")),
+        "_ce_skip_bm": bool(config.is_enabled("ce_skip_chapter_bookmarks")),
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
@@ -181,8 +304,11 @@ def check_or_prepare_fingerprint(
     in-place, then pass `pre_mutation_digest` to `commit_fingerprint()` once
     the DB write completes.
     """
+    global _FP_DIRTY
     if not config.is_enabled("ce_sync_fingerprint"):
         return False, None
+
+    _ensure_loaded()
 
     item_type = item.get("Type")
     item_id = item.get("Id")
@@ -202,6 +328,7 @@ def check_or_prepare_fingerprint(
                 try:
                     if not sqls["emby"].get_item_by_id(item_id, item_type):
                         _FINGERPRINTS.pop(key, None)
+                        _FP_DIRTY = True
                         return False, digest
                 except Exception:
                     return False, digest
@@ -214,14 +341,18 @@ def check_or_prepare_fingerprint(
 
 def commit_fingerprint(server_id: str, item_id: Any, digest: str | None) -> None:
     """Persist the pre-mutation digest after a successful DB write."""
+    global _FP_DIRTY
     if not digest or not item_id or not config.is_enabled("ce_sync_fingerprint"):
         return
     key = (str(server_id), str(item_id))
     with _FP_LOCK:
+        prev = _FINGERPRINTS.get(key)
         _FINGERPRINTS[key] = digest
         _FINGERPRINTS.move_to_end(key)
         while len(_FINGERPRINTS) > _MAX_FINGERPRINTS:
             _FINGERPRINTS.popitem(last=False)
+        if prev != digest:
+            _FP_DIRTY = True
     _inc_stat("fingerprint_written")
 
 
@@ -248,6 +379,7 @@ def record_item_fingerprint(server_id: str, item: dict[str, Any]) -> None:
 
 def invalidate_item_fingerprint(server_id: str, item_ids: Any) -> None:
     """Remove cached fingerprints when items are deleted or force-refreshed."""
+    global _FP_DIRTY
     if not item_ids:
         return
     if isinstance(item_ids, (str, int)):
@@ -255,15 +387,18 @@ def invalidate_item_fingerprint(server_id: str, item_ids: Any) -> None:
     sid = str(server_id)
     with _FP_LOCK:
         for item_id in item_ids:
-            _FINGERPRINTS.pop((sid, str(item_id)), None)
+            if _FINGERPRINTS.pop((sid, str(item_id)), None) is not None:
+                _FP_DIRTY = True
 
 
 def clear_server_fingerprints(server_id: str) -> None:
     """Drop all cached fingerprints for a server (e.g. on full repair/sync)."""
+    global _FP_DIRTY
     sid = str(server_id)
     with _FP_LOCK:
         for k in [key for key in _FINGERPRINTS if key[0] == sid]:
             _FINGERPRINTS.pop(k, None)
+            _FP_DIRTY = True
 
 
 class LibraryChangedCoalescer:

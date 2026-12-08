@@ -115,6 +115,8 @@ class Library:
         if RefreshAudio:
             utils.refresh_widgets(False)
 
+        ce_sync_fast.save_fingerprints() # [CE-OPT] Persist dirty item fingerprints across restarts
+
     def open_EmbyDBRW(self, WorkerId, Priority):
         # if worker in progress, interrupt workers database ops (worker has lower priority) compared to all other Emby database (rw) ops
         if Priority and LockLowPriorityWorkers.locked() and self.LockDBRWOpen.locked():

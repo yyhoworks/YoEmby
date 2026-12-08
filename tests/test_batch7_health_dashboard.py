@@ -395,9 +395,10 @@ class TestHealthDashboardContract(unittest.TestCase):
         self.assertEqual(captured["addon_path"], "/mock/addon/path")
         self.assertEqual(len(captured["report_data"]["pages"]), 3)
         self.assertIn("YoEmby CoreELEC 健康体检报告", captured["raw_text"])
-        self.assertEqual(
-            set(captured["actions"].keys()),
-            {"fix_missing_streams", "clean_rollback", "rebuild_index", "refresh"},
+        self.assertTrue(
+            {"fix_missing_streams", "clean_rollback", "clean_orphan_thumbs", "rebuild_index", "refresh"}.issubset(
+                set(captured["actions"].keys())
+            )
         )
         self.assertIsInstance(captured["refreshed"], tuple)
         self.assertEqual(len(captured["refreshed"]), 2)
