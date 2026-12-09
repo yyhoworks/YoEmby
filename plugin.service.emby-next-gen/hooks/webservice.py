@@ -6,7 +6,7 @@ import xbmc
 from database import dbio
 from emby import metadata, httpcache
 from helper import utils, context, playerops, pluginmenu, player, xmls, queue, cache
-from ce_opt import artwork as ce_artwork, config as ce_config, lite as ce_lite, safety as ce_safety, strm as ce_strm # [CE-OPT] Import ce_opt hooks
+from ce_opt import artwork as ce_artwork, config as ce_config, lite as ce_lite, play_bridge as ce_play_bridge, safety as ce_safety, strm as ce_strm # [CE-OPT] Import ce_opt hooks
 DefaultVideoSettings = xmls.load_defaultvideosettings()
 SubtitlesLanguageDefault = DefaultVideoSettings.get("SubtitlesLanguage", "").lower()
 SubtitleEnableDefault = DefaultVideoSettings.get('ShowSubtitles', False)
@@ -37,7 +37,10 @@ def get_MediaHandler(Payload):
 def start():
     global Running
     global Socket
+    if Running and Socket is not None: # [CE-OPT] Guard against duplicate bind Errno 98 on wake/reconnect
+        return True
     Running = True
+    LocalSocket = None
 
     try: # intercept multiple start by different threads (just precaution)
         LocalSocket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -46,6 +49,10 @@ def start():
         LocalSocket.bind(('127.0.0.1', 57342))
         Socket = LocalSocket
     except Exception as Error:
+        Running = False # [CE-OPT] Reset state and close failed socket on bind error
+        if LocalSocket is not None:
+            try: LocalSocket.close()
+            except Exception: pass
         xbmc.log(f"EMBY.hooks.webservice: Socket start (error) {Error}", 1) # LOGINFO
         return False
 
@@ -61,6 +68,7 @@ def start():
 
 def close():
     global Running
+    global Socket
 
     if Running:
         Running = False
@@ -70,9 +78,12 @@ def close():
             WorkerQueue.put("QUIT")
 
         try:
-            Socket.close()
+            if Socket is not None:
+                Socket.close()
         except Exception as Error:
             if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice: Socket shutdown (error) {Error}", 1) # LOGINFO
+        finally:
+            Socket = None # [CE-OPT] Clear closed socket reference for clean restart
 
         xbmc.log("EMBY.hooks.webservice: Shutdown webservice", 1) # LOGINFO
         if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): DelayedContent queue size: {len(DelayedContent)}", 1) # LOGDEBUG
@@ -1023,6 +1034,8 @@ def set_QueuedPlayingItem(MetaData, PlaySessionId):
     else:
         MetaData['PlaySessionId'] = str(uuid.uuid4()).replace("-", "")
         player.QueuedPlayingItem = [{'QueueableMediaTypes': ["Audio", "Video", "Photo"], 'CanSeek': True, 'IsPaused': False, 'ItemId': int(MetaData['EmbyId']), 'MediaSourceId': MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['Id'], 'PositionTicks': 0, 'RunTimeTicks': 0, 'VolumeLevel': player.Volume, 'PlaybackRate': player.PlaybackRate[MetaData["PlayerId"]], 'Shuffle': player.Shuffled[MetaData["PlayerId"]], 'RepeatMode': player.RepeatMode[MetaData["PlayerId"]], 'IsMuted': player.Muted, 'PlaySessionId': MetaData['PlaySessionId']}, MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IntroStartPositionTicks'], MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IntroEndPositionTicks'], MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['CreditsPositionTicks'], utils.EmbyServers[MetaData['ServerId']], MetaData["PlayerId"], MetaData['Type'], FilePath, MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IndexMappingVideo'], MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IndexMappingAudio'], MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IndexMappingSubtitle']]
+
+    ce_play_bridge.publish_from_metadata(MetaData, utils.EmbyServers, dbio) # [CE-OPT] Publish YoEmby.Play.* for companion skins
 
 def add_DelayedContent(MetaData, client):
     if not MetaData['DelayedContentSet']:

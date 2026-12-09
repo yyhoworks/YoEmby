@@ -8,7 +8,7 @@ from database import dbio
 from emby import listitem
 from helper import utils, playerops, queue, cache
 from dialogs import skipintrocredits
-from ce_opt import config as ce_config, safety as ce_safety, stream_heal as ce_stream_heal, strm as ce_strm # [CE-OPT] Import safety, heal & STRM helpers
+from ce_opt import config as ce_config, play_bridge as ce_play_bridge, safety as ce_safety, stream_heal as ce_stream_heal, strm as ce_strm # [CE-OPT] Import safety, heal, bridge & STRM helpers
 TrackerPaused = False
 VideoPlayback = "READY"
 VideoPlaybackOld = "READY"
@@ -41,9 +41,11 @@ Trailers = []
 ItemKodiSkipUpdate = []
 PlayerEventsQueue = queue.Queue()
 ItemsUpdateQueue = queue.Queue()
-SkipIntroDialog = skipintrocredits.SkipIntro("script-emby-skipintrodialog.xml", *utils.CustomDialogParameters)
-SkipIntroDialogEmbuary = skipintrocredits.SkipIntro("script-emby-skipintrodialogembuary.xml", *utils.CustomDialogParameters)
-SkipCreditsDialog = skipintrocredits.SkipIntro("script-emby-skipcreditsdialog.xml", *utils.CustomDialogParameters)
+# [CE-OPT] Lazy-instantiate skip dialogs so unused XML templates are not loaded on startup/wake
+_make_skip_dialog = (lambda xml: ce_play_bridge.LazySkipDialogProxy(lambda: skipintrocredits.SkipIntro(xml, *utils.CustomDialogParameters))) if ce_config.is_enabled("ce_lazy_skip_dialogs") else (lambda xml: skipintrocredits.SkipIntro(xml, *utils.CustomDialogParameters))
+SkipIntroDialog = _make_skip_dialog("script-emby-skipintrodialog.xml")
+SkipIntroDialogEmbuary = _make_skip_dialog("script-emby-skipintrodialogembuary.xml")
+SkipCreditsDialog = _make_skip_dialog("script-emby-skipcreditsdialog.xml")
 ForceStopKodiId = 0
 ForceStopCondition = threading.Condition(threading.Lock())
 ProgressBarEnable = -1
@@ -616,6 +618,7 @@ def stop_playback(delete, PlaybackEnded):
 
     PlaylistEmby[PlayingItemLocal[5]] = PlayingItemLocal[4].API.session_stop(PlayingItemLocal[0], PlaylistKodi[PlayingItemLocal[5]], PlaylistEmby[PlayingItemLocal[5]])
     ce_stream_heal.heal_after_playback(PlayingItemLocal[4].ServerData['ServerId'], PlayingItemLocal[0].get('ItemId'), PlayingItemLocal[6], dbio) # [CE-OPT] Backfill missing STRM streams from Kodi probed streamdetails
+    ce_play_bridge.clear(expected_item_id=PlayingItemLocal[0].get('ItemId')) # [CE-OPT] Clear YoEmby.Play.* on stop without wiping next queued item
     close_SkipIntroDialog()
     close_SkipCreditsDialog()
 

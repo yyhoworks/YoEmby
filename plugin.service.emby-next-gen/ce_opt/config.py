@@ -46,6 +46,9 @@ DEFAULTS: dict[str, Any] = {
     "ce_skip_chapter_bookmarks": False,
     # Batch 6: CoreELEC pure-cinema lite mode (prune unused themes/cinema/rollback/menus)
     "ce_lite_mode": True,
+    # Batch 7: YoPlayer playback metadata bridge & lazy skip-dialog loading
+    "ce_play_bridge": True,
+    "ce_lazy_skip_dialogs": True,
 }
 
 _STATE: dict[str, Any] = dict(DEFAULTS)
