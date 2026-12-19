@@ -458,18 +458,25 @@ def update_SyncPause(Key, Value):
     with SafeLock(SyncPauseCondition):
         SyncPause[Key] = Value
         SyncPauseCondition.notify_all()
+    if Key == "playing" and not Value and not SystemShutdown: # [CE-OPT] Flush widget refreshes deferred during playback
+        from ce_opt import sync_fast as ce_sync_fast
+        ce_sync_fast.widget_debouncer.flush_deferred()
 
 def clear_SyncPause():
     global SyncPause
 
     with SafeLock(SyncPauseCondition):
+        WasPlaying = bool(SyncPause.get("playing"))
         SyncPause = {}
         SyncPauseCondition.notify_all()
+    if WasPlaying and not SystemShutdown: # [CE-OPT] Flush widget refreshes deferred during playback
+        from ce_opt import sync_fast as ce_sync_fast
+        ce_sync_fast.widget_debouncer.flush_deferred()
 
 def refresh_widgets(isVideo):
-    # [CE-OPT] Debounce bursty EMBY_widget_refresh_trigger scans
+    # [CE-OPT] Debounce bursty EMBY_widget_refresh_trigger scans, defer during playback, skip idle audio scans
     from ce_opt import sync_fast as ce_sync_fast
-    ce_sync_fast.widget_debouncer.trigger(isVideo, _refresh_widgets_now)
+    ce_sync_fast.widget_debouncer.trigger(isVideo, _refresh_widgets_now, is_playing_fn=lambda: bool(SyncPause.get("playing")), has_audio_library_fn=lambda: ce_sync_fast.has_active_music_library(EmbyServers))
 
 def _refresh_widgets_now(isVideo):
     if SystemShutdown:

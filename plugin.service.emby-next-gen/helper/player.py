@@ -317,6 +317,8 @@ def _PlayerCommands_loop():
                     if Trailers:
                         continue
 
+                    ce_play_bridge.publish_from_native(ServerId, EmbyId, KodiId, KodiType, QueuedPlayingItem[7], FullPath, MediaSources, QueuedPlayingItem[0].get('MediaSourceId'), utils.EmbyServers, dbio) # [CE-OPT] Publish YoEmby.Play.* for native/SMB playback
+
             if not QueuedPlayingItem:
                 xbmc.log("EMBY.helper.player: Playing unknown content 2", 1) # LOGINFO
                 continue

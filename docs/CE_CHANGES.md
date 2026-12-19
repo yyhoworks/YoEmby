@@ -20,6 +20,7 @@
 | Batch 9 | 设置页 Clarify + Distill（100% 帮助覆盖与轻装联动精简） | `resources/settings.xml`, `en_gb`/`zh_cn` `strings.po`（新增 `#33920`–`#33953`） | —（纯原生 Kodi `settings.xml` `<dependency>` 与多语言词条） | 隐藏项全部绑定 `ce_lite_mode=false` 原生可见性依赖，关闭轻装模式即 100% 恢复显示，不改任何设置 ID 与默认值 | 全部 6 个可见分页 90 项设置实现 **100% 中英文 `label` + `help` 覆盖**（原缺失 32 项→0 项，并修复上游 `databasevacuummanual` 6 位错号 `334078`）；`YoEmby 优化` 拆分为「核心优化与维护（4 项）」与「进阶与专家调优（7 项）」；消歧义 `界面 → 通知` 两处重名「消息显示时长」为「常规通知显示时长 / 新内容提醒显示时长」；`animateicon`/`refreshskin`/`skinreload` 下沉 L3 专家级（`界面` L0 杂项清零）；轻装模式下自动隐藏已被屏蔽的 7 个右键项、`skipintroembuarydesign` 及客厅高危物理删片 3 项，明确 `AutoSelectHighestResolution` 与多版本策略优先级；单测 51/51 通过 |
 | Batch 10–14 (`v12.4.24-ce.7`) | 轻装根目录直达体检、指纹跨重启持久化、孤儿缩略图清理、存量 `avdvplus` 徽标补全、HDR/REMUX 多版本优选与 Kodi 缓冲只读体检 | `helper/pluginmenu.py`, `hooks/webservice.py`, `dialogs/loginmanual.py`, `database/library.py`, `hooks/monitor.py`, `core/common.py`, `en_gb`/`zh_cn` `strings.po`, `1080i/script-emby-connect-login.xml`, `1080i/script-yoemby-health.xml` | 升级 `ce_opt/lite.py`, `ce_opt/sync_fast.py`, `ce_opt/stream_meta.py`, `ce_opt/strm.py`, `ce_opt/maintenance.py`, `ce_opt/yoemby_health_dashboard.py` | 全功能受 `ce_enabled` / `ce_lite_mode` / `ce_sync_fingerprint` / `ce_avdvplus_badges` 原生开关控制；清理与补全均需用户二次确认 | 轻装根目录精简并直达「YoEmby 健康体检」；全量补齐中文翻译与英文面板 i18n；同步指纹支持两阶段事务确认后原子持久化（`ce_fingerprints.json.gz`）且含多版本策略签名与墓碑防复活；新增 `Textures13.db` 无引用孤儿缩略图只读审计与安全清理；新增老库 `avdvplus` 徽标一键增量补全（仅补空列、多版本按文件名校验防覆写、支持 `Default` 音频轨与 HTTP 状态核验）；多版本选源纳入 `DV > HDR10+ > HDR/HLG > SDR` 与 `REMUX` 优先；新增 Kodi 21 `curlclienttimeout` 与 `filecache.*` 只读体检；经 Codex 深度审查修复全部 2 P1 + 10 P2；单测 86/86 通过 |
 | Batch 15 (`v12.4.24-ce.9`) | `YoEmby.Play.*` 0ms 原子播放元数据桥接、跳过弹窗按需懒加载与 57342 防重入守卫 | `hooks/webservice.py`, `helper/player.py` | 新增 `ce_opt/play_bridge.py`, 升级 `ce_opt/config.py` | `ce_play_bridge`, `ce_lazy_skip_dialogs`（默认开启，关闭即可无缝退回上游默认行为） | 起播 `set_QueuedPlayingItem` 时加锁发布脱敏 `Window(10000)` `YoEmby.Play.*` 与单属性原子 JSON `Snapshot`（`Schema=1`/`Gen`/来源分类/目录/真实路径/字节大小/内网含 IPv6 准确判定），退播在锁内按 `expected_item_id` 精确清理防无缝切集误清，配合 YoPlayer `v2026.11.45` 实现 0ms 零 SQLite 直读；`LazySkipDialogProxy` 延迟加载 3 套跳过弹窗 XML（实机启动预加载 9→0）；`webservice.start()` 补齐防重复 bind 与异常关句柄（`Errno 98` 1→0）；单测 95/95 通过 |
+| Batch 16 (`v12.4.24-ce.10`) | 24h 实机日志调优：Native SMB 0ms 播放桥接、播放期/无音乐库防抖加固与 v4 稳定指纹 | `helper/player.py`（+1 行）, `helper/utils.py`（+7 行） | 升级 `ce_opt/play_bridge.py`, `ce_opt/sync_fast.py` | `ce_play_bridge`, `ce_widget_debounce`, `ce_pause_sync_during_playback`, `ce_sync_fingerprint`（全可开关降级） | 新增 `play_bridge.publish_from_native(...)` 补齐原生/路径替换 SMB 直连与多版本切换的 `YoEmby.Play.Snapshot` 发布（支持 UNC `\\`↔`smb://` 与 URL 编码精确匹配字节数）；`WidgetRefreshDebouncer` 锁内校验播放态避免退播 flush 竞态、播放期推迟立即与 trailing timer 扫库（零轮询事件驱动退播补刷）、跳过无真实活跃音乐库时的无效 `AudioLibrary.Scan` 并实现跨通道错峰；同步指纹升至 v4，剔除服务端易变 `Etag`/`DateModified` 并补全 Kodi 实际写入字段；实机重启 `AudioLibrary` 冗余扫描 **2→0**，Widget 刷新严格按 20s 冷却执行；单测 106/106 通过 |
 
 ---
 
@@ -90,3 +91,17 @@
   - 孤儿缩略图扫描：`orphan_thumbs_scan_ok=True`，`Thumbnails/` 13,788 个文件均被 `Textures13.db` 正常引用（`orphan_thumbs_files=0`，0 误判）；
   - 存量 `avdvplus` 徽标扫描：精准识别 **1,521 条**缺失 DV Profile / 无损音轨 Profile 的历史条目（已有 DV 36 / 音频 317），可在健康体检面板一键原地增量补全；
   - Kodi 21 缓冲与超时只读体检：准确检出 `curlclienttimeout=5s` 偏短与 `filecache=64MB`（`buffermode=4`）偏保守并给出只读建议，未对用户配置做任何修改。
+
+---
+
+## CoreELEC 实测验收快照（2026-12-19，`v12.4.24-ce.10`）
+
+- **问题来源（24h 实机运行日志审计）**：
+  1. 路径替换直连 SMB 播放不经过 `127.0.0.1:57342`，原 `webservice.py` 单点钩子未覆盖原生直连路径；
+  2. `WidgetRefreshDebouncer` 的 20s trailing timer 曾穿透播放期暂停保护（4K DV 播放第 9 秒触发 `VideoInfoScanner`），且上游 `Others` 分支在无活跃音乐库时仍于 42–73ms 内双发 `Video + Audio` 扫库；
+  3. 同步指纹 v3 将服务端易变字段 `Etag`/`DateModified` 纳入哈希，导致 24h 内 46 次同季旧剧集重复 `UPDATE`（均耗 `441 ms/条`，最高 `2,067 ms`）。
+- **部署与验证结果**：
+  - 经 Codex 只读审查（0 P0 / 0 P1，2 项 P2 并发与多服边界均已加固并补齐确定性回归测试）；
+  - `python scripts/verify_guardrails.py --base HEAD --package dist/plugin.service.emby-next-gen-12.4.24-yoemby-ce10.zip`：**106/106** 单测通过，`ALL GUARDRAILS PASSED`；
+  - `scripts/deploy_to_ce.ps1` 停态部署至 CoreELEC 实机：4 个核心文件 SHA-256 逐字节一致，`127.0.0.1:57342` 正常监听，`kodi.log` 中 Emby/Python 报错 **0 条**；
+  - 启动阶段对比：多余的 `AudioLibrary` / `music` 伪扫描由 **2 次降至 0 次**，`EMBY_widget_refresh_trigger` 由启动 3 次（含 2.3s 密集连发）收敛为严格按 **20.0s** 冷却间隔执行的 2 次纯视频刷新（单次 `35 ms`）。

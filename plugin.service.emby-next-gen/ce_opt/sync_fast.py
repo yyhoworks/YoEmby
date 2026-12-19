@@ -22,7 +22,7 @@ from . import config
 
 # Bounded LRU cache: (server_id, item_id) -> sha1 hex digest
 _MAX_FINGERPRINTS = 25000
-_FP_SCHEMA_VERSION = 3
+_FP_SCHEMA_VERSION = 4
 _FP_DEFAULT_SPECIAL_PATH = "special://profile/addon_data/plugin.service.emby-next-gen/ce_fingerprints.json.gz"
 _FP_LOCK = threading.Lock()
 _FP_IO_LOCK = threading.Lock()
@@ -46,6 +46,8 @@ _STATS = {
     "ws_batches_flushed": 0,
     "widget_refreshes_coalesced": 0,
     "widget_refreshes_executed": 0,
+    "widget_refreshes_deferred_playback": 0,
+    "widget_refreshes_audio_skipped": 0,
 }
 
 _FINGERPRINT_TYPES = frozenset(("Episode", "Movie", "Series", "Season", "Video"))
@@ -323,12 +325,17 @@ def compute_item_fingerprint(item: dict[str, Any]) -> str:
         "Id": item.get("Id"),
         "Type": item.get("Type"),
         "LibraryId": item.get("LibraryId"),
-        "Etag": item.get("Etag"),
-        "DateModified": item.get("DateModified"),
+        "ParentId": item.get("ParentId"),
+        "ExtraType": item.get("ExtraType"),
+        "Status": item.get("Status"),
         "Name": item.get("Name"),
         "OriginalTitle": item.get("OriginalTitle"),
         "SortName": item.get("SortName"),
         "Overview": item.get("Overview"),
+        "ShortOverview": item.get("ShortOverview"),
+        "Tagline": item.get("Tagline"),
+        "Taglines": item.get("Taglines"),
+        "ProductionLocations": item.get("ProductionLocations"),
         "ProductionYear": item.get("ProductionYear"),
         "PremiereDate": item.get("PremiereDate"),
         "DateCreated": item.get("DateCreated"),
@@ -338,19 +345,32 @@ def compute_item_fingerprint(item: dict[str, Any]) -> str:
         "OfficialRating": item.get("OfficialRating"),
         "IndexNumber": item.get("IndexNumber"),
         "ParentIndexNumber": item.get("ParentIndexNumber"),
+        "SortIndexNumber": item.get("SortIndexNumber"),
+        "SortParentIndexNumber": item.get("SortParentIndexNumber"),
+        "PartCount": item.get("PartCount"),
         "SeriesId": item.get("SeriesId"),
+        "SeriesName": item.get("SeriesName"),
+        "SeriesPrimaryImageTag": item.get("SeriesPrimaryImageTag"),
         "SeasonId": item.get("SeasonId"),
         "Path": item.get("Path"),
         "Container": item.get("Container"),
         "PresentationUniqueKey": item.get("PresentationUniqueKey"),
         "ImageTags": item.get("ImageTags"),
         "BackdropImageTags": item.get("BackdropImageTags"),
+        "ParentLogoImageTag": item.get("ParentLogoImageTag"),
+        "ParentLogoItemId": item.get("ParentLogoItemId"),
+        "ParentBackdropImageTags": item.get("ParentBackdropImageTags"),
+        "ParentBackdropItemId": item.get("ParentBackdropItemId"),
+        "ParentThumbImageTag": item.get("ParentThumbImageTag"),
+        "ParentThumbItemId": item.get("ParentThumbItemId"),
         "ProviderIds": item.get("ProviderIds"),
         "Genres": item.get("Genres"),
         "GenreItems": item.get("GenreItems"),
         "Studios": item.get("Studios"),
         "TagItems": item.get("TagItems"),
         "SpecialFeatureCount": item.get("SpecialFeatureCount"),
+        "LocalTrailerCount": item.get("LocalTrailerCount"),
+        "RemoteTrailers": item.get("RemoteTrailers"),
         "People": people_sig,
         "MediaSources": media_sources_sig,
         "Chapters": chapters_top,
@@ -597,65 +617,269 @@ class LibraryChangedCoalescer:
             self._first_event_ts = 0.0
 
 
+_MUSIC_VIEW_TYPES = frozenset(("music", "audiobooks", "podcasts", "playlistsaudio", "mixed"))
+
+
+def has_active_music_library(emby_servers: dict[str, Any] | None) -> bool:
+    """Return True if any connected server has a live synced music/mixed library.
+
+    Conservative fallback: returns True whenever servers/views are not yet
+    initialized so early startup never accidentally suppresses valid music scans.
+    """
+    if not config.is_enabled("ce_widget_debounce"):
+        return True
+    if not emby_servers:
+        return True
+    try:
+        servers = list(emby_servers.values())
+    except Exception:
+        return True
+    if not servers:
+        return True
+
+    for server in servers:
+        views_obj = getattr(server, "Views", None)
+        view_items = getattr(views_obj, "ViewItems", None)
+        lib_obj = getattr(server, "library", None)
+        synced = getattr(lib_obj, "LibrarySynced", None)
+        if views_obj is None or lib_obj is None or view_items is None or synced is None:
+            return True
+        settings_loaded = getattr(lib_obj, "SettingsLoaded", None)
+        if settings_loaded is False:
+            return True
+        if settings_loaded is None and (not view_items or not synced):
+            return True
+        for entry in synced:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 4:
+                continue
+            lib_id = str(entry[0])
+            kodi_dbs = str(entry[3] or "").lower()
+            if lib_id not in view_items:
+                # Ignore stale/deleted libraries still lingering in LibrarySynced
+                continue
+            view_info = view_items[lib_id]
+            content_type = str(view_info[1]).lower() if isinstance(view_info, (list, tuple)) and len(view_info) >= 2 else ""
+            if "music" in kodi_dbs or content_type in _MUSIC_VIEW_TYPES:
+                return True
+    return False
+
+
+def _safe_bool_call(fn: Callable[[], bool] | None, default: bool) -> bool:
+    if fn is None:
+        return default
+    try:
+        return bool(fn())
+    except Exception:
+        return default
+
+
 class WidgetRefreshDebouncer:
-    """Coalesces repeated `refresh_widgets(isVideo)` calls into a bounded rate."""
+    """Coalesces repeated `refresh_widgets(isVideo)` calls into a bounded rate.
+
+    Also defers scans while media playback is active (event-driven flush on stop),
+    skips idle `AudioLibrary.Scan` calls when no live music library is synced,
+    and staggers cross-channel video+audio triggers to prevent bursty CPython storms.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._last_run: dict[bool, float] = {True: 0.0, False: 0.0}
+        self._last_run: dict[bool, float | None] = {True: None, False: None}
         self._timers: dict[bool, threading.Timer | None] = {True: None, False: None}
+        self._timer_seq: dict[bool, int] = {True: 0, False: 0}
+        self._deferred: dict[
+            bool,
+            tuple[Callable[[bool], None], Callable[[], bool] | None, Callable[[], bool] | None] | None,
+        ] = {True: None, False: None}
 
-    def trigger(self, is_video: bool, run_fn: Callable[[bool], None]) -> bool:
+    def _is_playback_paused(self, is_playing_fn: Callable[[], bool] | None) -> bool:
+        if not config.is_enabled("ce_pause_sync_during_playback"):
+            return False
+        return _safe_bool_call(is_playing_fn, False)
+
+    def _should_skip_audio(self, is_video: bool, has_audio_library_fn: Callable[[], bool] | None) -> bool:
+        if is_video or has_audio_library_fn is None:
+            return False
+        return not _safe_bool_call(has_audio_library_fn, True)
+
+    def _cancel_timer_locked(self, is_video: bool) -> None:
+        self._timer_seq[is_video] += 1
+        old = self._timers[is_video]
+        if old is not None:
+            old.cancel()
+            self._timers[is_video] = None
+
+    def _schedule_timer_locked(
+        self,
+        is_video: bool,
+        delay: float,
+        run_fn: Callable[[bool], None],
+        is_playing_fn: Callable[[], bool] | None,
+        has_audio_library_fn: Callable[[], bool] | None,
+    ) -> None:
+        self._cancel_timer_locked(is_video)
+        seq = self._timer_seq[is_video]
+        timer = threading.Timer(
+            max(0.05, delay),
+            self._fire,
+            args=(is_video, seq, run_fn, is_playing_fn, has_audio_library_fn),
+        )
+        timer.daemon = True
+        self._timers[is_video] = timer
+        timer.start()
+
+    def trigger(
+        self,
+        is_video: bool,
+        run_fn: Callable[[bool], None],
+        is_playing_fn: Callable[[], bool] | None = None,
+        has_audio_library_fn: Callable[[], bool] | None = None,
+    ) -> bool:
         """Run immediately if outside cooldown window, otherwise schedule a single trailing run.
 
-        Returns True if executed synchronously, False if coalesced into a trailing timer.
+        Returns True if executed synchronously, False if skipped, deferred, or coalesced.
         """
         if not config.is_enabled("ce_widget_debounce"):
             _inc_stat("widget_refreshes_executed")
             run_fn(is_video)
             return True
 
+        if self._should_skip_audio(is_video, has_audio_library_fn):
+            _inc_stat("widget_refreshes_audio_skipped")
+            return False
+
         cooldown = float(config.get("ce_widget_debounce_sec", 20.0))
+        cross_gap = min(2.0, cooldown)
         now = time.monotonic()
 
+        deferred_for_playback = False
         with self._lock:
-            elapsed = now - self._last_run[is_video]
-            if elapsed >= cooldown and self._timers[is_video] is None:
-                self._last_run[is_video] = now
-                execute_now = True
-            else:
+            # Evaluate playback pause inside `_lock` so `flush_deferred()` on stop
+            # is strictly ordered against writing `_deferred[is_video]` (no lost wakeup).
+            if self._is_playback_paused(is_playing_fn):
+                self._cancel_timer_locked(is_video)
+                self._deferred[is_video] = (run_fn, is_playing_fn, has_audio_library_fn)
+                deferred_for_playback = True
                 execute_now = False
-                _inc_stat("widget_refreshes_coalesced")
-                if self._timers[is_video] is None:
-                    delay = max(0.1, cooldown - elapsed)
-                    timer = threading.Timer(delay, self._fire, args=(is_video, run_fn))
-                    timer.daemon = True
-                    self._timers[is_video] = timer
-                    timer.start()
+            else:
+                self._deferred[is_video] = None
+                last_same = self._last_run[is_video]
+                last_other = self._last_run[not is_video]
+                same_wait = max(0.0, cooldown - (now - last_same)) if last_same is not None else 0.0
+                cross_wait = max(0.0, cross_gap - (now - last_other)) if last_other is not None else 0.0
 
+                if same_wait <= 0.0 and cross_wait <= 0.0 and self._timers[is_video] is None:
+                    self._last_run[is_video] = now
+                    execute_now = True
+                else:
+                    execute_now = False
+                    if self._timers[is_video] is None:
+                        delay = max(0.1, same_wait, cross_wait)
+                        self._schedule_timer_locked(is_video, delay, run_fn, is_playing_fn, has_audio_library_fn)
+
+        if deferred_for_playback:
+            _inc_stat("widget_refreshes_deferred_playback")
+            return False
         if execute_now:
             _inc_stat("widget_refreshes_executed")
             run_fn(is_video)
-        return execute_now
+            return True
+        _inc_stat("widget_refreshes_coalesced")
+        return False
 
-    def _fire(self, is_video: bool, run_fn: Callable[[bool], None]) -> None:
+    def _fire(
+        self,
+        is_video: bool,
+        seq: int,
+        run_fn: Callable[[bool], None],
+        is_playing_fn: Callable[[], bool] | None = None,
+        has_audio_library_fn: Callable[[], bool] | None = None,
+    ) -> None:
+        skip_audio = self._should_skip_audio(is_video, has_audio_library_fn)
+
         with self._lock:
+            if self._timer_seq[is_video] != seq:
+                return
             self._timers[is_video] = None
-            self._last_run[is_video] = time.monotonic()
+            if skip_audio:
+                self._deferred[is_video] = None
+                action = "skip_audio"
+            elif self._is_playback_paused(is_playing_fn):
+                # Checked under `_lock` so a concurrent stop + `flush_deferred()`
+                # either runs after `_deferred` is stored or sees playing=False here.
+                self._deferred[is_video] = (run_fn, is_playing_fn, has_audio_library_fn)
+                action = "defer"
+            else:
+                self._deferred[is_video] = None
+                self._last_run[is_video] = time.monotonic()
+                action = "run"
+
+        if action == "skip_audio":
+            _inc_stat("widget_refreshes_audio_skipped")
+            return
+        if action == "defer":
+            _inc_stat("widget_refreshes_deferred_playback")
+            return
         _inc_stat("widget_refreshes_executed")
         try:
             run_fn(is_video)
         except Exception:
             pass
 
+    def flush_deferred(self, delay_sec: float = 1.0) -> int:
+        """Schedule (or run if delay_sec <= 0) widget refreshes deferred during playback."""
+        pending: list[
+            tuple[bool, Callable[[bool], None], Callable[[], bool] | None, Callable[[], bool] | None]
+        ] = []
+        cooldown = float(config.get("ce_widget_debounce_sec", 20.0))
+        cross_gap = min(2.0, cooldown)
+
+        with self._lock:
+            for is_video in (True, False):
+                item = self._deferred[is_video]
+                if item is not None:
+                    self._deferred[is_video] = None
+                    pending.append((is_video, item[0], item[1], item[2]))
+
+            if not pending:
+                return 0
+
+            if delay_sec > 0.0:
+                scheduled = 0
+                for is_video, run_fn, is_playing_fn, has_audio_library_fn in pending:
+                    if self._should_skip_audio(is_video, has_audio_library_fn):
+                        _inc_stat("widget_refreshes_audio_skipped")
+                        continue
+                    slot_delay = delay_sec + (cross_gap if scheduled > 0 else 0.0)
+                    self._schedule_timer_locked(is_video, slot_delay, run_fn, is_playing_fn, has_audio_library_fn)
+                    scheduled += 1
+                return scheduled
+
+        executed = 0
+        for is_video, run_fn, is_playing_fn, has_audio_library_fn in pending:
+            if self._should_skip_audio(is_video, has_audio_library_fn):
+                _inc_stat("widget_refreshes_audio_skipped")
+                continue
+            if self._is_playback_paused(is_playing_fn):
+                with self._lock:
+                    self._deferred[is_video] = (run_fn, is_playing_fn, has_audio_library_fn)
+                _inc_stat("widget_refreshes_deferred_playback")
+                continue
+            with self._lock:
+                self._last_run[is_video] = time.monotonic()
+            _inc_stat("widget_refreshes_executed")
+            executed += 1
+            try:
+                run_fn(is_video)
+            except Exception:
+                pass
+        return executed
+
     def cancel_all(self) -> None:
         with self._lock:
             for key in (True, False):
-                t = self._timers[key]
-                if t is not None:
-                    t.cancel()
-                    self._timers[key] = None
-                self._last_run[key] = 0.0
+                self._cancel_timer_locked(key)
+                self._deferred[key] = None
+                self._last_run[key] = None
 
 
 widget_debouncer = WidgetRefreshDebouncer()

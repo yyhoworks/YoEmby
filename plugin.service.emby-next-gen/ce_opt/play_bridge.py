@@ -15,7 +15,7 @@ import json
 import re
 import threading
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from . import config as ce_config
 
@@ -49,7 +49,12 @@ _LAN_NETWORKS = (
     ipaddress.ip_network("fe80::/10"),
 )
 _USERINFO_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@]+)@")
-_EMBY_FOLDER_TABLES = {"movie": "Movie", "episode": "Episode", "video": "Video"}
+_EMBY_FOLDER_TABLES = {
+    "movie": "Movie",
+    "episode": "Episode",
+    "video": "Video",
+    "videoversion": "Video",
+}
 
 
 def is_lan_host(host: str | None) -> bool | None:
@@ -238,6 +243,133 @@ def publish_from_metadata(
             win.setProperty(PROP_PREFIX + "Snapshot", snapshot)
             win.setProperty(PROP_PREFIX + "Schema", props["Schema"])
     return props
+
+
+def _normalize_native_path(path: Any) -> str:
+    """Normalize UNC Windows paths to smb:// style for cross-matching with Kodi paths."""
+    text = str(path or "").strip()
+    if not text:
+        return ""
+    if text.startswith("\\\\"):
+        return text.replace("\\\\", "smb://", 1).replace("\\\\", "\\").replace("\\", "/")
+    return text.replace("\\", "/")
+
+
+def _path_match_key(path: Any) -> str:
+    """Return a percent-decoded, lowercase normalized key for native path matching."""
+    norm = _normalize_native_path(path)
+    if not norm:
+        return ""
+    try:
+        norm = unquote(norm)
+    except Exception:
+        pass
+    return norm.lower()
+
+
+def _select_native_source(
+    media_sources: Any,
+    media_source_id: Any = None,
+    full_path: str = "",
+) -> tuple[str, int]:
+    """Match a MediaSources tuple/dict row and return (normalized_source_path, size_bytes)."""
+    if not media_sources:
+        return "", 0
+
+    rows: list[tuple[str, str, int]] = []
+    for row in media_sources:
+        if isinstance(row, dict):
+            ms_id = str(row.get("Id") or row.get("MediaSourceId") or "")
+            ms_path = str(row.get("Path") or "")
+            raw_size = row.get("Size") or 0
+        elif isinstance(row, (list, tuple)) and len(row) >= 5:
+            ms_id = str(row[1] or "")
+            ms_path = str(row[2] or "")
+            raw_size = row[4] or 0
+        else:
+            continue
+        try:
+            size_int = int(float(raw_size))
+        except (TypeError, ValueError):
+            size_int = 0
+        rows.append((ms_id, ms_path, max(0, size_int)))
+
+    if not rows:
+        return "", 0
+
+    if media_source_id not in (None, ""):
+        target_id = str(media_source_id).strip().lower()
+        for ms_id, ms_path, size_int in rows:
+            if ms_id.strip().lower() == target_id:
+                return _normalize_native_path(ms_path), size_int
+
+    norm_full = _path_match_key(full_path)
+    if norm_full:
+        for _ms_id, ms_path, size_int in rows:
+            norm_cand = _path_match_key(ms_path)
+            if norm_cand and norm_cand == norm_full:
+                return _normalize_native_path(ms_path), size_int
+        for _ms_id, ms_path, size_int in rows:
+            norm_cand = _path_match_key(ms_path)
+            if not norm_cand:
+                continue
+            cand_tail = norm_cand.lstrip("/")
+            full_tail = norm_full.lstrip("/")
+            if norm_full.endswith("/" + cand_tail) or norm_cand.endswith("/" + full_tail):
+                return _normalize_native_path(ms_path), size_int
+        full_base = norm_full.rsplit("/", 1)[-1]
+        if full_base:
+            base_matches = [
+                (_normalize_native_path(ms_path), size_int)
+                for _ms_id, ms_path, size_int in rows
+                if _path_match_key(ms_path).rsplit("/", 1)[-1] == full_base
+            ]
+            if len(base_matches) == 1:
+                return base_matches[0]
+
+    if len(rows) == 1:
+        return _normalize_native_path(rows[0][1]), rows[0][2]
+    return "", 0
+
+
+def publish_from_native(
+    server_id: Any,
+    emby_id: Any,
+    kodi_id: Any,
+    media_type: Any,
+    queued_path: str,
+    full_path: str = "",
+    media_sources: Any = None,
+    media_source_id: Any = None,
+    emby_servers: dict[str, Any] | None = None,
+    dbio=None,
+    window=None,
+) -> dict[str, str]:
+    """Publish YoEmby.Play.* properties for native / path-substituted playback."""
+    if not ce_config.is_enabled("ce_play_bridge"):
+        return {}
+    if emby_id in (None, "") and kodi_id in (None, ""):
+        return {}
+
+    lookup_path = str(queued_path or full_path or "").strip()
+    matched_path, size_bytes = _select_native_source(
+        media_sources,
+        media_source_id=media_source_id,
+        full_path=lookup_path,
+    )
+    # Single-version / unchanged playback keeps Kodi's active path (`queued_path`);
+    # after a multiversion switch (`queued_path == ""`), prefer the newly chosen MediaSource path.
+    effective_path = str(queued_path or "").strip() or matched_path or str(full_path or "").strip()
+    norm_type = str(media_type or "").strip().lower()
+    metadata = {
+        "ServerId": str(server_id or ""),
+        "EmbyId": str(emby_id or ""),
+        "KodiId": str(kodi_id or ""),
+        "Type": norm_type,
+        "SelectionIndexMediaSource": 0,
+        "MediaSources": [[{"Path": effective_path, "Size": size_bytes}]],
+    }
+    return publish_from_metadata(metadata, emby_servers=emby_servers, dbio=dbio, window=window)
 
 
 def clear(window=None, expected_item_id: Any = None) -> bool:
