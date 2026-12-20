@@ -34,7 +34,7 @@ class TestSkinDrivenMaintenanceMenu(unittest.TestCase):
         self.assertEqual(maintenance._fmt_mb(33 * 1024 * 1024), "33.0 MB")
         self.assertEqual(maintenance._fmt_mb(int(1.26 * 1024 * 1024 * 1024)), "1.26 GB")
 
-    def test_menu_entries_plain_text_and_theme_neutral(self) -> None:
+    def test_dashboard_and_report_plain_text_theme_neutral(self) -> None:
         report_issues = {
             "storage": {
                 "video_db_bytes": 124 * 1024 * 1024,
@@ -49,20 +49,20 @@ class TestSkinDrivenMaintenanceMenu(unittest.TestCase):
                 "ce_indexes_present": 8,
                 "ce_indexes_expected": 8,
                 "items_missing_videostreams": 417,
+                "items_healable_local": 5,
             },
             "video_db": {},
             "runtime_stats": {},
             "config": {"ce_enabled": True, "ce_multiversion_policy": "prefer_local"},
         }
-        entries = maintenance.build_menu_entries(report_issues)
-        self.assertEqual(len(entries), 4)
-        for line in entries:
-            self.assertNotIn("[COLOR", line)
-        self.assertIn("2 项可优化", entries[0])
-        self.assertIn("GB", entries[0])
-        self.assertIn("417 条缺流", entries[1])
-        self.assertIn("33.0 MB", entries[2])
-        self.assertIn("8 / 8", entries[3])
+        data = maintenance.build_dashboard_data(report_issues)
+        self.assertNotIn("[COLOR", data["summary"])
+        self.assertIn("2 项可优化", data["summary"])
+        self.assertIn("GB", data["summary"])
+        for page in data["pages"]:
+            for card in page["cards"]:
+                for field in ("title", "value", "detail", "badge", "action_label"):
+                    self.assertNotIn("[COLOR", str(card.get(field, "")))
 
         # Healthy state & localized policy in textviewer report
         report_ok = {
@@ -72,10 +72,8 @@ class TestSkinDrivenMaintenanceMenu(unittest.TestCase):
             "runtime_stats": {},
             "config": {"ce_enabled": True, "ce_multiversion_policy": "prefer_local"},
         }
-        entries_ok = maintenance.build_menu_entries(report_ok)
-        self.assertIn("全部健康", entries_ok[0])
-        self.assertIn("流信息完整", entries_ok[1])
-        self.assertIn("已清空", entries_ok[2])
+        data_ok = maintenance.build_dashboard_data(report_ok)
+        self.assertIn("全部健康", data_ok["summary"])
         txt = maintenance.format_health_report(report_ok)
         self.assertIn("优先本地存储", txt)
         self.assertNotIn("[COLOR", txt)

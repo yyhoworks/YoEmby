@@ -250,7 +250,7 @@ class TestMaintenanceHardening(unittest.TestCase):
             rb = Path(tmp) / "rollback"
             rb.mkdir()
             (rb / "old.bin").write_bytes(b"x" * 1024)
-            with mock.patch("ce_opt.maintenance.shutil.rmtree", return_value=None):
+            with mock.patch("ce_opt.health_storage.shutil.rmtree", return_value=None):
                 ok, freed = maintenance.safe_clear_rollback(rb)
             self.assertFalse(ok)
             self.assertEqual(freed, 0)

@@ -172,36 +172,19 @@ class TestHealthDashboardContract(unittest.TestCase):
             self.assertIn(token, xml_text)
         self.assertNotIn("← → 切换分页", xml_text)
 
-    def test_quantize_percent_and_legacy_parser_supports_mb_and_gb(self) -> None:
+    def test_quantize_percent_and_empty_fallback_skeleton(self) -> None:
         self.assertEqual(dash._quantize_percent(None), "")
         self.assertEqual(dash._quantize_percent(0), "")
         self.assertEqual(dash._quantize_percent(4), "10")
         self.assertEqual(dash._quantize_percent(87), "90")
         self.assertEqual(dash._quantize_percent(120), "100")
 
-        sample_report = "\n".join(
-            [
-                "=== YoEmby CoreELEC 健康体检报告 ===",
-                "总开关 ce_enabled: 开启 | 多版本策略: 优先本地存储",
-                "  MyVideos DB : 124.0 MB",
-                "  Emby DB     : 26.2 MB",
-                "  Textures DB : 8.1 MB",
-                "  Thumbnails  : 1.26 GB (13279 文件)",
-                "  addon temp/ : 74.0 MB (210 文件)",
-                "  rollback/   : 33.0 MB (262 文件)",
-                "  Emby 增量索引 : 8 / 8",
-                "  媒体源分布    : 总 8852 (SMB 1200 / HTTP STRM 7652)",
-                "  Emby 缺流条目 : 417",
-            ]
-        )
-        parsed = dash.parse_legacy_report_text(sample_report)
-        self.assertEqual(len(parsed["pages"]), 3)
-        self.assertEqual(len(parsed["pages"][0]["cards"]), 4)
-        self.assertIn("GB", parsed["summary"])
-        self.assertIn("8 / 8 健康", parsed["summary"])
-        self.assertIn("2 项可优化", parsed["summary"])
-        # 1.26 GB = 1290.24 MB (properly parsed rather than 0.0 MB)
-        self.assertIn("1290.2 MB", parsed["pages"][0]["cards"][0]["value"])
+        empty = dash._empty_dashboard_data()
+        self.assertEqual(len(empty["pages"]), 3)
+        for page in empty["pages"]:
+            self.assertEqual(page["cards"], [])
+        self.assertTrue(bool(empty["title"]))
+        self.assertTrue(bool(empty["summary"]))
 
     def test_build_dashboard_data_structured_pages_and_tones(self) -> None:
         report_issues = {

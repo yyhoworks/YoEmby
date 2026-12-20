@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from . import config as ce_config
+from .lite import LazySkipDialogProxy  # Re-exported for backwards compatibility
 
 SCHEMA_VERSION = "1"
 PROP_PREFIX = "YoEmby.Play."
@@ -395,35 +396,3 @@ def clear(window=None, expected_item_id: Any = None) -> bool:
             except Exception:
                 pass
         return True
-
-
-class LazySkipDialogProxy:
-    """Defer Kodi XML dialog instantiation until show() is actually called."""
-
-    def __init__(self, factory):
-        self._factory = factory
-        self._instance = None
-        self._jump_fn = None
-
-    @property
-    def dialog_open(self) -> bool:
-        return bool(self._instance is not None and getattr(self._instance, "dialog_open", False))
-
-    def set_JumpFunction(self, fn) -> None:
-        self._jump_fn = fn
-        if self._instance is not None:
-            self._instance.set_JumpFunction(fn)
-
-    def _ensure(self):
-        if self._instance is None:
-            self._instance = self._factory()
-            if self._jump_fn is not None:
-                self._instance.set_JumpFunction(self._jump_fn)
-        return self._instance
-
-    def show(self) -> None:
-        self._ensure().show()
-
-    def close(self) -> None:
-        if self._instance is not None:
-            self._instance.close()

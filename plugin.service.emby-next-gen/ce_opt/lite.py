@@ -143,3 +143,35 @@ def get_black_cache_keys() -> tuple[str, ...]:
     """Return currently loaded black.* filenames (for tests/diagnostics)."""
     with _BLACK_LOCK:
         return tuple(sorted(_BLACK_CACHE.keys()))
+
+
+class LazySkipDialogProxy:
+    """Defer Kodi XML skip-dialog instantiation until show() is actually called."""
+
+    def __init__(self, factory: Callable[[], Any]) -> None:
+        self._factory = factory
+        self._instance: Any = None
+        self._jump_fn: Any = None
+
+    @property
+    def dialog_open(self) -> bool:
+        return bool(self._instance is not None and getattr(self._instance, "dialog_open", False))
+
+    def set_JumpFunction(self, fn: Any) -> None:
+        self._jump_fn = fn
+        if self._instance is not None:
+            self._instance.set_JumpFunction(fn)
+
+    def _ensure(self) -> Any:
+        if self._instance is None:
+            self._instance = self._factory()
+            if self._jump_fn is not None:
+                self._instance.set_JumpFunction(self._jump_fn)
+        return self._instance
+
+    def show(self) -> None:
+        self._ensure().show()
+
+    def close(self) -> None:
+        if self._instance is not None:
+            self._instance.close()

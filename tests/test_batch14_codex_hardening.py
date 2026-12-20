@@ -14,7 +14,7 @@ ADDON_ROOT = Path(__file__).resolve().parent.parent / "plugin.service.emby-next-
 if str(ADDON_ROOT) not in sys.path:
     sys.path.insert(0, str(ADDON_ROOT))
 
-from ce_opt import config, maintenance, stream_meta, strm, sync_fast, yoemby_health_dashboard
+from ce_opt import config, i18n, maintenance, stream_meta, strm, sync_fast, yoemby_health_dashboard
 
 
 class _FakeEmbySQL:
@@ -289,7 +289,7 @@ class TestCodexHardening(unittest.TestCase):
             33957: "2. Library & Streams",
             33958: "3. Maintenance",
         }
-        with mock.patch.object(yoemby_health_dashboard, "_tr", side_effect=lambda mid, fb: en_map.get(mid, fb)):
+        with mock.patch.object(i18n, "tr", side_effect=lambda mid, fb, *a: en_map.get(mid, fb)):
             data = maintenance.build_dashboard_data({"config": {}, "storage": {}, "emby_db": {}, "video_db": {}})
             self.assertEqual(data["title"], "YoEmby Health Checkup Dashboard")
             self.assertEqual([p["title"] for p in data["pages"]], ["1. Storage", "2. Library & Streams", "3. Maintenance"])

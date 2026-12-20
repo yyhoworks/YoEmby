@@ -108,6 +108,29 @@ def extract_probed_streams(
     return video_out, audio_out, sub_out
 
 
+def _write_stream_rows(
+    cur: Any,
+    emby_id: Any,
+    v_rows: list[tuple],
+    a_rows: list[tuple],
+    s_rows: list[tuple],
+) -> None:
+    cur.executemany(
+        "INSERT OR REPLACE INTO VideoStreams (EmbyId, StreamIndex, Codec, BitRate, Width) VALUES (?, ?, ?, ?, ?)",
+        [(emby_id, idx, codec, br, w) for idx, codec, br, w in v_rows],
+    )
+    if a_rows:
+        cur.executemany(
+            "INSERT OR REPLACE INTO AudioStreams (EmbyId, StreamIndex, DisplayTitle, Codec, BitRate) VALUES (?, ?, ?, ?, ?)",
+            [(emby_id, idx, title, codec, br) for idx, title, codec, br in a_rows],
+        )
+    if s_rows:
+        cur.executemany(
+            "INSERT OR REPLACE INTO Subtitles (EmbyId, StreamIndex, Codec, Language, DisplayTitle, External) VALUES (?, ?, ?, ?, ?, ?)",
+            [(emby_id, idx, codec, lang, title, ext) for idx, codec, lang, title, ext in s_rows],
+        )
+
+
 def backfill_emby_streams_from_cursors(
     emby_cur: Any,
     video_cur: Any,
@@ -140,20 +163,7 @@ def backfill_emby_streams_from_cursors(
     if not v_rows:
         return False
 
-    emby_cur.executemany(
-        "INSERT OR REPLACE INTO VideoStreams (EmbyId, StreamIndex, Codec, BitRate, Width) VALUES (?, ?, ?, ?, ?)",
-        [(emby_id, idx, codec, br, w) for idx, codec, br, w in v_rows],
-    )
-    if a_rows:
-        emby_cur.executemany(
-            "INSERT OR REPLACE INTO AudioStreams (EmbyId, StreamIndex, DisplayTitle, Codec, BitRate) VALUES (?, ?, ?, ?, ?)",
-            [(emby_id, idx, title, codec, br) for idx, title, codec, br in a_rows],
-        )
-    if s_rows:
-        emby_cur.executemany(
-            "INSERT OR REPLACE INTO Subtitles (EmbyId, StreamIndex, Codec, Language, DisplayTitle, External) VALUES (?, ?, ?, ?, ?, ?)",
-            [(emby_id, idx, codec, lang, title, ext) for idx, codec, lang, title, ext in s_rows],
-        )
+    _write_stream_rows(emby_cur, emby_id, v_rows, a_rows, s_rows)
 
     global _HEALED_COUNT
     with _STATS_LOCK:
@@ -224,25 +234,14 @@ def heal_after_playback(
     if not v_rows:
         return False
 
-    # Write back into emby_*.db RW
+    # Write back into emby_*.db RW (re-checking under RW lock to avoid concurrent overwrite)
     sqls: dict[str, Any] = {}
     try:
         dbio_module.DBOpenRW(server_id, "ce_strm_heal_rw", sqls)
         cur = sqls["emby"].cursor
-        cur.executemany(
-            "INSERT OR REPLACE INTO VideoStreams (EmbyId, StreamIndex, Codec, BitRate, Width) VALUES (?, ?, ?, ?, ?)",
-            [(eid, idx, codec, br, w) for idx, codec, br, w in v_rows],
-        )
-        if a_rows:
-            cur.executemany(
-                "INSERT OR REPLACE INTO AudioStreams (EmbyId, StreamIndex, DisplayTitle, Codec, BitRate) VALUES (?, ?, ?, ?, ?)",
-                [(eid, idx, title, codec, br) for idx, title, codec, br in a_rows],
-            )
-        if s_rows:
-            cur.executemany(
-                "INSERT OR REPLACE INTO Subtitles (EmbyId, StreamIndex, Codec, Language, DisplayTitle, External) VALUES (?, ?, ?, ?, ?, ?)",
-                [(eid, idx, codec, lang, title, ext) for idx, codec, lang, title, ext in s_rows],
-            )
+        if cur.execute("SELECT 1 FROM VideoStreams WHERE EmbyId = ? LIMIT 1", (eid,)).fetchone():
+            return False
+        _write_stream_rows(cur, eid, v_rows, a_rows, s_rows)
         global _HEALED_COUNT
         with _STATS_LOCK:
             _HEALED_COUNT += 1

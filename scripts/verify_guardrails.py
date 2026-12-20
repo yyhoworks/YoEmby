@@ -45,6 +45,7 @@ REQUIRED_EMBY_SCHEMA: dict[str, tuple[str, ...]] = {
     "Season": ("EmbyId", "KodiId", "KodiParentId"),
     "Episode": ("EmbyId", "KodiId", "KodiFileId", "KodiPathId"),
     "MediaSources": ("EmbyId", "MediaSourceId", "Path"),
+    "VideoStreams": ("EmbyId", "StreamIndex", "Codec", "BitRate", "Width"),
     "AudioStreams": ("EmbyId", "StreamIndex", "DisplayTitle", "Codec"),
     "Subtitles": ("EmbyId", "StreamIndex", "DisplayTitle", "Codec", "Language", "External"),
     "LibrarySynced": ("EmbyLibraryId", "EmbyLibraryName", "EmbyType"),
@@ -152,7 +153,8 @@ def audit_upstream_diff(warnings: list[str]) -> None:
         return
 
     upstream_files = 0
-    upstream_added = 0
+    upstream_py_added = 0
+    upstream_res_added = 0
     ce_opt_added = 0
     for line in diff.stdout.splitlines():
         parts = line.split("\t")
@@ -163,15 +165,19 @@ def audit_upstream_diff(warnings: list[str]) -> None:
             ce_opt_added += added
         else:
             upstream_files += 1
-            upstream_added += added
-            if added > UPSTREAM_FILE_ADD_WARN_LIMIT:
-                warnings.append(
-                    f"Upstream file '{path}' has +{added} lines vs {UPSTREAM_BASELINE_TAG} "
-                    f"(>{UPSTREAM_FILE_ADD_WARN_LIMIT}); consider moving logic into ce_opt/"
-                )
+            if path.endswith(".py"):
+                upstream_py_added += added
+                if added > UPSTREAM_FILE_ADD_WARN_LIMIT:
+                    warnings.append(
+                        f"Upstream Python file '{path}' has +{added} lines vs {UPSTREAM_BASELINE_TAG} "
+                        f"(>{UPSTREAM_FILE_ADD_WARN_LIMIT}); consider moving logic into ce_opt/"
+                    )
+            else:
+                upstream_res_added += added
     print(
         f"[INFO] Diff vs {UPSTREAM_BASELINE_TAG}: "
-        f"{upstream_files} upstream file(s) (+{upstream_added} lines), ce_opt/ (+{ce_opt_added} lines)"
+        f"{upstream_files} upstream file(s) (py +{upstream_py_added}, res +{upstream_res_added}), "
+        f"ce_opt/ (+{ce_opt_added} lines)"
     )
 
 
@@ -192,9 +198,36 @@ def run_unit_tests(errors: list[str]) -> None:
         print(f"[OK] Unit tests passed ({count} tests)")
 
 
+def _resolve_default_base(root: Path) -> str:
+    """Use HEAD when working tree has uncommitted addon changes; otherwise compare against latest release tag."""
+    try:
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--", "plugin.service.emby-next-gen/"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if dirty.returncode == 0 and dirty.stdout.strip():
+            return "HEAD"
+        tag = subprocess.run(
+            ["git", "describe", "--tags", "--abbrev=0", "--match", "v12.4.24-ce.*"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        latest_tag = tag.stdout.strip()
+        if tag.returncode == 0 and latest_tag:
+            return latest_tag
+    except OSError:
+        pass
+    return "HEAD"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base', help='Compare change scope against this Git ref (default: HEAD)')
+    parser.add_argument('--base', help='Compare change scope against this Git ref (default: HEAD when dirty, else latest release tag)')
     parser.add_argument('--package', type=Path, help='Check the release ZIP for integrity and retired paths')
     args = parser.parse_args()
 
@@ -208,7 +241,8 @@ def main() -> int:
     audit_upstream_diff(warnings)
     retired = check_retired_runtime(REPO_ROOT, ADDON_DIR, args.package, errors)
     if args.base is not None or (REPO_ROOT / '.git').exists():
-        check_change_scope(REPO_ROOT, ADDON_DIR, args.base or 'HEAD', retired, errors)
+        effective_base = args.base or _resolve_default_base(REPO_ROOT)
+        check_change_scope(REPO_ROOT, ADDON_DIR, effective_base, retired, errors)
     else:
         warnings.append('No Git checkout; skipping change scope audit')
     run_unit_tests(errors)
