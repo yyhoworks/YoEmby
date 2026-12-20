@@ -2,7 +2,7 @@
 
 面向 **CoreELEC 21.3（`avdvplus` / Amlogic S905X4）+ 网盘 STRM 302（YoLink）+ 本地 SMB + YoPlayer · Infuse** 深度定制与性能调优的 Emby Kodi 同步插件。
 
-基于上游 `plugin.service.emby-next-gen` **v12.4.24**（GPLv3，原作者 `quickmic`），采用**最小侵入钩子 + 独立 `ce_opt/` 模块收口**架构：不改动 CoreELEC 系统、不改动 YoPlayer 皮肤与首页插件、不破坏上游 SQLite 契约；所有优化均可在 Kodi 插件设置页「**YoEmby 优化**」中一键开关或无缝回退至上游默认行为。
+基于上游 `plugin.service.emby-next-gen` **v12.4.24**（GPL-2.0，原作者 `quickmic`），采用**最小侵入钩子 + 独立 `ce_opt/` 模块收口**架构：不改动 CoreELEC 系统、不改动 YoPlayer 皮肤与首页插件、不破坏上游 SQLite 契约；所有优化均可在 Kodi 插件设置页「**YoEmby 优化**」中一键开关或无缝回退至上游默认行为。
 
 > 工程守卫与契约红线见 [AGENTS.md](AGENTS.md)，完整改动账本与实机对比见 [docs/CE_CHANGES.md](docs/CE_CHANGES.md)。
 
@@ -54,10 +54,13 @@ YoLink (STRM / 302) + NAS SMB ──▶ Emby Server ──▶ YoEmby (同步 / 5
 ### 方式二：开发者本地校验与一键部署
 
 ```powershell
-# 运行守卫校验（版本锁、表契约、语法、上游 Diff 审计、106 项单元测试）
+# 运行守卫校验（版本锁、11 表契约、语法、上游 Diff 审计、126 项单元测试）
 python .\scripts\verify_guardrails.py
 
-# 通过守卫校验并部署插件到 CoreELEC（自动远端备份旧版）
+# 打包并自动执行 ZIP 完整性与退役文件门禁校验
+python .\scripts\package_release.py --tag ce11
+
+# 通过打包+守卫校验并原子部署插件到 CoreELEC（自动轮转保留最近 5 份远端备份）
 .\scripts\deploy_to_ce.ps1
 
 # 只读巡检 CoreELEC 内存、数据库体积与最近 Emby 日志
@@ -70,18 +73,19 @@ python .\scripts\verify_guardrails.py
 YoEmby/
 ├── AGENTS.md                        # 项目硬规则（防屎山、禁动 CE/UI、契约红线）
 ├── plugin.service.emby-next-gen/    # 核心插件源码（基线 tag: upstream-12.4.24）
-│   └── ce_opt/                      # CoreELEC 专有优化收口目录（11 个独立纯模块）
+│   └── ce_opt/                      # CoreELEC 专有优化收口目录（19 个职责单一纯模块）
 ├── docs/
 │   ├── BASELINE_AUDIT.md            # 实测硬件/数据库基线、YoPlayer 契约红线与瓶颈审计
 │   └── CE_CHANGES.md                # 定制改动账本（触碰文件、回退开关、实测对比）
 ├── scripts/
-│   ├── verify_guardrails.py         # 契约守卫 + 语法校验 + 上游 Diff 审计 + 单测入口
-│   ├── deploy_to_ce.ps1             # 守卫校验 -> 停 Kodi -> 远端快照 -> 部署 -> 启动
+│   ├── verify_guardrails.py         # 11 表契约守卫 + 语法校验 + 上游 Diff 审计 + 单测入口
+│   ├── package_release.py           # 确定性 ZIP 打包 + SHA-256 + 自动门禁核验
+│   ├── deploy_to_ce.ps1             # 打包校验 -> 停 Kodi -> 轮转备份 -> 原子部署 -> 启动
 │   └── inspect_ce.ps1               # 只读采集 CE 内存、数据库体积、最近日志与异常
-├── tests/                           # 86 项纯 Python 本地单元测试
+├── tests/                           # 126 项纯 Python 本地单元测试
 └── README.md
 ```
 
 ## 开源协议与致谢
 
-本项目基于 [MediaBrowser/plugin.video.emby](https://github.com/MediaBrowser/plugin.video.emby) (`plugin.service.emby-next-gen` v12.4.24，作者 `quickmic`)，延续原项目 **GPL-3.0** 协议。
+本项目基于 [MediaBrowser/plugin.video.emby](https://github.com/MediaBrowser/plugin.video.emby) (`plugin.service.emby-next-gen` v12.4.24，作者 `quickmic`)，延续原项目 **GPL-2.0** 协议（见 `addon.xml`）。

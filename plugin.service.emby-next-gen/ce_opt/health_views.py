@@ -464,6 +464,18 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
             "action_label": p("按确定：立即清理孤儿缩略图 ›", "OK: Clean orphan thumbnails ›"),
         }
     else:
+        cleanup_detail = (
+            p(
+                f"安全移除 {rb_files:,} 个旧文件 · 另有 {orphan_files:,} 个孤儿图可在第 1 页清理",
+                f"Remove {rb_files:,} legacy files · {orphan_files:,} orphan thumbs on Page 1",
+            )
+            if (has_rollback and has_orphan_thumbs)
+            else (
+                p(f"安全移除 {rb_files:,} 个旧插件历史文件", f"Safely remove {rb_files:,} legacy backup files")
+                if has_rollback
+                else p("rollback/ 与孤儿缩略图均已清空", "rollback/ and orphan thumbnails are clean")
+            )
+        )
         cleanup_card = {
             "title": p("维护 2 · 清理 rollback/ 备份", "Action 2 · Clean rollback/"),
             "value": (
@@ -471,11 +483,7 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
                 if has_rollback
                 else p("无需清理", "Clean")
             ),
-            "detail": (
-                p(f"安全移除 {rb_files:,} 个旧插件历史文件", f"Safely remove {rb_files:,} legacy backup files")
-                if has_rollback
-                else p("rollback/ 与孤儿缩略图均已清空", "rollback/ and orphan thumbnails are clean")
-            ),
+            "detail": cleanup_detail,
             "badge": p("安全清理", "Safe clean") if has_rollback else p("已清空", "Clean"),
             "tone": "warn" if has_rollback else "ok",
             "percent": 30 if has_rollback else 100,
@@ -498,6 +506,11 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
             "action_label": p("按确定：一键增量补全存量徽标 ›", "OK: Backfill legacy badges ›"),
         }
     else:
+        if healable > 0 and has_badge_backfill:
+            heal_card_detail = p(
+                f"回填已播缺流 · 另有 {badge_cand:,} 条存量徽标可在第 2 页补全",
+                f"Backfill played streams · {badge_cand:,} legacy badges on Page 2",
+            )
         maint_card_1 = {
             "title": p("维护 1 · 批量补齐 STRM 缺流", "Action 1 · Backfill STRM Streams"),
             "value": heal_card_value,
