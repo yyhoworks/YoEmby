@@ -19,6 +19,7 @@ sendHeadVideo = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r
 sendHeadVideoHLS = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Type: application/vnd.apple.mpegurl\r\nAccept-Ranges: none\r\n\r\n'.encode()
 Running = False
 Socket = None
+_StartStopLock = threading.Lock() # [CE-OPT] Serialize webservice start/close against duplicate bind races
 KeyBoard = xbmc.Keyboard()
 DelayedContent = {}
 DelayedContentLock = threading.Lock()
@@ -34,6 +35,7 @@ xbmc.log(f"EMBY.hooks.webservice: Number of workers {MaxWorkers}", 1) # LOGINFO
 def get_MediaHandler(Payload):
     return ce_lite.get_black_media_response(Payload, utils.readFileBinary)
 
+@ce_safety.synchronized(_StartStopLock) # [CE-OPT] Atomic start guard against concurrent bind
 def start():
     global Running
     global Socket
@@ -66,6 +68,7 @@ def start():
     utils.start_thread(AsyncCommands, ())
     return True
 
+@ce_safety.synchronized(_StartStopLock) # [CE-OPT] Serialize close with start
 def close():
     global Running
     global Socket
@@ -107,6 +110,7 @@ def worker_Query(WorkerNumber):  # thread by caller
     if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: --->[ worker_Query/{WorkerNumber} ]", 1) # LOGDEBUG
     # [CE-OPT] Protect 57342 worker thread against unhandled exceptions so workers never die permanently
     ActiveClient = [None]
+    Backoff = ce_safety.ErrorBackoff()
 
     while Running:
         try:
@@ -122,6 +126,8 @@ def worker_Query(WorkerNumber):  # thread by caller
                 ActiveClient[0] = None
             if not ce_config.is_enabled("ce_safe_workers"):
                 raise
+            if Running and not utils.SystemShutdown:
+                Backoff.wait(utils.sleep)
 
 def _worker_Query_loop(WorkerNumber, ActiveClient):
     while Running:

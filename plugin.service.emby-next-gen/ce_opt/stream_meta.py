@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import re
 import threading
+import weakref
 from typing import Any, Callable, Sequence
 
 from . import config
 
 _SCHEMA_LOCK = threading.Lock()
-_SCHEMA_CACHE: dict[int, bool] = {}
+_SCHEMA_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
 
 _DOVI_PROFILE_MAP = {
     "doviprofile42": ("4.2", "4.2"),
@@ -133,9 +134,14 @@ def enrich_audio_stream(raw_stream: dict[str, Any], stream_data: dict[str, Any])
 
 def has_avdvplus_streamdetails_columns(cursor: Any) -> bool:
     """Return True if the video DB's `streamdetails` table has avdvplus extended columns."""
-    conn_key = id(getattr(cursor, "connection", cursor))
-    with _SCHEMA_LOCK:
-        cached = _SCHEMA_CACHE.get(conn_key)
+    conn_obj = getattr(cursor, "connection", cursor)
+    cacheable = True
+    try:
+        with _SCHEMA_LOCK:
+            cached = _SCHEMA_CACHE.get(conn_obj)
+    except TypeError:
+        cacheable = False
+        cached = None
     if cached is not None:
         return cached
 
@@ -145,10 +151,12 @@ def has_avdvplus_streamdetails_columns(cursor: Any) -> bool:
     except Exception:
         supported = False
 
-    with _SCHEMA_LOCK:
-        if len(_SCHEMA_CACHE) > 64:
-            _SCHEMA_CACHE.clear()
-        _SCHEMA_CACHE[conn_key] = supported
+    if cacheable:
+        try:
+            with _SCHEMA_LOCK:
+                _SCHEMA_CACHE[conn_obj] = supported
+        except TypeError:
+            pass
     return supported
 
 

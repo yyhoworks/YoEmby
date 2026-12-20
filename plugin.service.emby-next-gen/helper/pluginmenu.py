@@ -1427,6 +1427,9 @@ def databasereset():
             if Filename.startswith('sync_'):
                 utils.delFile(f"{utils.FolderAddonUserdata}{Filename}")
 
+        from ce_opt import sync_fast as ce_sync_fast  # [CE-OPT] Clear persisted fingerprints on DB reset
+        ce_sync_fast.purge_persisted_fingerprints()
+
     delete_database('emby')
     utils.delete_playlists()
     utils.delete_nodes()

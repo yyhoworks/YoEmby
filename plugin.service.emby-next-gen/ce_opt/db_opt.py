@@ -41,22 +41,28 @@ def apply_connection_pragmas(conn: Any, readonly: bool = False) -> None:
 
 
 def ensure_emby_indexes(cursor: Any, commit_transaction: bool = True) -> int:
-    """Create additive `idx_ce_*` indexes on emby_*.db if missing.
+    """Create any missing additive `idx_ce_*` indexes on emby_*.db.
 
-    Returns the number of indexes created (0 if already present or disabled).
+    Checks the full set of existing `idx_ce_%` indexes instead of a single sentinel
+    so partial failures or newly added indexes are always detected and repaired.
+    Returns the number of indexes created (0 if already complete or disabled).
     """
     if not config.is_enabled("ce_db_indexes"):
         return 0
 
-    cursor.execute(
-        "SELECT name FROM sqlite_master WHERE type='index' AND name=?",
-        (SENTINEL_INDEX,),
-    )
-    if cursor.fetchone():
+    existing = {
+        row[0]
+        for row in cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_ce_%'"
+        ).fetchall()
+        if row and row[0]
+    }
+    missing = [(name, ddl) for name, ddl in EMBY_ADDITIVE_INDEXES if name not in existing]
+    if not missing:
         return 0
 
     created = 0
-    for _name, ddl in EMBY_ADDITIVE_INDEXES:
+    for _name, ddl in missing:
         cursor.execute(ddl)
         created += 1
 

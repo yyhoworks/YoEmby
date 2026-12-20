@@ -6,8 +6,10 @@ Keeps defensive logic concise, unit-testable, and out of upstream hot paths.
 from __future__ import annotations
 
 import errno
+import functools
 import re
-from typing import Any, Sequence
+import time
+from typing import Any, Callable, Sequence
 
 from . import config
 
@@ -162,3 +164,53 @@ def decode_http_request(raw: bytes) -> tuple[str, list[str]]:
     if not first_line:
         return text, []
     return text, first_line.split(" ")
+
+
+class ErrorBackoff:
+    """Bounded exponential backoff for recovered worker loops to prevent 100% CPU log storms."""
+
+    def __init__(
+        self,
+        initial_sec: float = 0.05,
+        max_sec: float = 2.0,
+        reset_after_sec: float = 10.0,
+        clock_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._initial = max(0.001, float(initial_sec))
+        self._max = max(self._initial, float(max_sec))
+        self._reset_after = max(0.0, float(reset_after_sec))
+        self._clock = clock_fn
+        self._streak = 0
+        self._last_err_ts = 0.0
+
+    def next_delay(self) -> float:
+        now = self._clock()
+        if self._last_err_ts and (now - self._last_err_ts) >= self._reset_after:
+            self._streak = 0
+        delay = min(self._max, self._initial * (2 ** self._streak))
+        self._streak = min(self._streak + 1, 10)
+        self._last_err_ts = now
+        return delay
+
+    def wait(self, sleep_fn: Callable[[float], Any] = time.sleep) -> float:
+        delay = self.next_delay()
+        sleep_fn(delay)
+        return delay
+
+    def reset(self) -> None:
+        self._streak = 0
+        self._last_err_ts = 0.0
+
+
+def synchronized(lock: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Serialize calls to a function with `lock` without re-indenting upstream bodies."""
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            with lock:
+                return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorator

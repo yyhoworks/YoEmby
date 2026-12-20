@@ -128,7 +128,8 @@ def get_black_media_response(payload: str, read_binary_fn: Callable[[str], bytes
             "Accept-Ranges: none\r\n\r\n"
         ).encode()
         resp = header + raw
-        _BLACK_CACHE[fname] = resp
+        if raw:
+            _BLACK_CACHE[fname] = resp
         return resp
 
 

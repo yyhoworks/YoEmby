@@ -51,15 +51,22 @@ def clear():
     global CacheByHTTPRequest
     global Counter
 
-    if ce_config.is_enabled("ce_lazy_httpcache"): # [CE-OPT] Exit polling thread immediately when lazy TTL is active
-        return
+    while not utils.SystemShutdown:
+        if ce_config.is_enabled("ce_lazy_httpcache"): # [CE-OPT] Park zero-CPU until settings change so runtime disable restores upstream clear loop
+            with utils.SafeLock(utils.SettingsChangedCondition):
+                utils.SettingsChangedCondition.wait()
+            continue
 
-    while True:
         while Counter:
             if utils.sleep(0.2):
                 return
+            if ce_config.is_enabled("ce_lazy_httpcache"):
+                break
 
             Counter -= 1
+
+        if ce_config.is_enabled("ce_lazy_httpcache"):
+            continue
 
         with utils.SafeLock(CacheLock):
             Counter = 5

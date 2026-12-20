@@ -112,6 +112,8 @@ def load_fingerprints(path: str | Path | None = None) -> int:
         if store_path is None or not store_path.is_file():
             with _FP_LOCK:
                 _FP_LOADED = True
+                _FP_TOMBSTONES.clear()
+                _FP_CLEARED_SERVERS.clear()
             return 0
 
         try:
@@ -120,16 +122,22 @@ def load_fingerprints(path: str | Path | None = None) -> int:
         except Exception:
             with _FP_LOCK:
                 _FP_LOADED = True
+                _FP_TOMBSTONES.clear()
+                _FP_CLEARED_SERVERS.clear()
             return 0
 
         if not isinstance(data, dict) or data.get("v") != _FP_SCHEMA_VERSION:
             with _FP_LOCK:
                 _FP_LOADED = True
+                _FP_TOMBSTONES.clear()
+                _FP_CLEARED_SERVERS.clear()
             return 0
         entries = data.get("items")
         if not isinstance(entries, list):
             with _FP_LOCK:
                 _FP_LOADED = True
+                _FP_TOMBSTONES.clear()
+                _FP_CLEARED_SERVERS.clear()
             return 0
 
         loaded = 0
@@ -152,6 +160,8 @@ def load_fingerprints(path: str | Path | None = None) -> int:
             while len(_FINGERPRINTS) > _MAX_FINGERPRINTS:
                 _FINGERPRINTS.popitem(last=False)
             _FP_LOADED = True
+            _FP_TOMBSTONES.clear()
+            _FP_CLEARED_SERVERS.clear()
 
     if loaded:
         _inc_stat("fingerprint_loaded", loaded)
@@ -413,23 +423,34 @@ def check_or_prepare_fingerprint(
         return False, digest
 
     key = (str(server_id), str(item_id))
+    has_emby_sql = bool(sqls and "emby" in sqls and sqls["emby"] is not None)
     with _FP_LOCK:
         cached = _FINGERPRINTS.get(key)
-        if cached is not None and cached == digest:
-            if sqls and "emby" in sqls and sqls["emby"] is not None:
-                try:
-                    if not sqls["emby"].get_item_by_id(item_id, item_type):
-                        _FINGERPRINTS.pop(key, None)
-                        _FP_STAGED.discard(key)
-                        _FP_TOMBSTONES.add(key)
-                        _FP_DIRTY = True
-                        _FP_GEN += 1
-                        return False, digest
-                except Exception:
-                    return False, digest
+        hit = cached is not None and cached == digest
+        if hit and not has_emby_sql:
             _FINGERPRINTS.move_to_end(key)
             _inc_stat("fingerprint_skipped")
             return True, digest
+
+    if hit:
+        try:
+            exists_in_db = bool(sqls["emby"].get_item_by_id(item_id, item_type))  # type: ignore[index]
+        except Exception:
+            return False, digest
+        with _FP_LOCK:
+            if not exists_in_db:
+                if _FINGERPRINTS.get(key) == digest:
+                    _FINGERPRINTS.pop(key, None)
+                    _FP_STAGED.discard(key)
+                    if not _FP_LOADED:
+                        _FP_TOMBSTONES.add(key)
+                    _FP_DIRTY = True
+                    _FP_GEN += 1
+                return False, digest
+            if _FINGERPRINTS.get(key) == digest:
+                _FINGERPRINTS.move_to_end(key)
+                _inc_stat("fingerprint_skipped")
+                return True, digest
 
     return False, digest
 
@@ -499,7 +520,8 @@ def invalidate_item_fingerprint(server_id: str, item_ids: Any) -> None:
     with _FP_LOCK:
         for item_id in item_ids:
             key = (sid, str(item_id))
-            _FP_TOMBSTONES.add(key)
+            if not _FP_LOADED:
+                _FP_TOMBSTONES.add(key)
             _FP_STAGED.discard(key)
             if _FINGERPRINTS.pop(key, None) is not None or not _FP_LOADED:
                 _FP_DIRTY = True
@@ -511,7 +533,8 @@ def clear_server_fingerprints(server_id: str) -> None:
     global _FP_DIRTY, _FP_GEN
     sid = str(server_id)
     with _FP_LOCK:
-        _FP_CLEARED_SERVERS.add(sid)
+        if not _FP_LOADED:
+            _FP_CLEARED_SERVERS.add(sid)
         removed = False
         for k in [key for key in _FINGERPRINTS if key[0] == sid]:
             _FINGERPRINTS.pop(k, None)
@@ -520,6 +543,30 @@ def clear_server_fingerprints(server_id: str) -> None:
         if removed or not _FP_LOADED:
             _FP_DIRTY = True
             _FP_GEN += 1
+
+
+def purge_persisted_fingerprints(path: str | Path | None = None) -> bool:
+    """Clear in-memory fingerprints and remove the persisted file (used on DB reset)."""
+    global _FP_LOADED, _FP_DIRTY, _FP_GEN
+    store_path = _resolve_store_path(path)
+    removed_file = False
+    with _FP_IO_LOCK:
+        with _FP_LOCK:
+            _FINGERPRINTS.clear()
+            _FP_STAGED.clear()
+            _FP_TOMBSTONES.clear()
+            _FP_CLEARED_SERVERS.clear()
+            _FP_LOADED = True
+            _FP_DIRTY = False
+            _FP_GEN += 1
+        if store_path is not None:
+            try:
+                if store_path.is_file():
+                    store_path.unlink()
+                    removed_file = True
+            except OSError:
+                pass
+    return removed_file
 
 
 class LibraryChangedCoalescer:
@@ -555,8 +602,10 @@ class LibraryChangedCoalescer:
             if not self._first_event_ts:
                 self._first_event_ts = now
 
+            batch_removed: set[str] = set()
             for rid in removed_ids or ():
                 rkey = str(rid)
+                batch_removed.add(rkey)
                 if rkey not in self._pending_remove_set:
                     self._pending_remove_set.add(rkey)
                     self._pending_removes.append(rid)
@@ -564,7 +613,7 @@ class LibraryChangedCoalescer:
 
             for item in update_items or ():
                 ukey = str(item[0])
-                if ukey not in self._pending_remove_set:
+                if ukey not in batch_removed:
                     self._pending_updates[ukey] = item
 
             if self._timer is not None:
@@ -859,13 +908,16 @@ class WidgetRefreshDebouncer:
             if self._should_skip_audio(is_video, has_audio_library_fn):
                 _inc_stat("widget_refreshes_audio_skipped")
                 continue
-            if self._is_playback_paused(is_playing_fn):
-                with self._lock:
+            with self._lock:
+                if self._is_playback_paused(is_playing_fn):
                     self._deferred[is_video] = (run_fn, is_playing_fn, has_audio_library_fn)
+                    deferred_now = True
+                else:
+                    self._last_run[is_video] = time.monotonic()
+                    deferred_now = False
+            if deferred_now:
                 _inc_stat("widget_refreshes_deferred_playback")
                 continue
-            with self._lock:
-                self._last_run[is_video] = time.monotonic()
             _inc_stat("widget_refreshes_executed")
             executed += 1
             try:

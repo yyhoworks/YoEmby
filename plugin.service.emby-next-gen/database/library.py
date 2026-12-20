@@ -1047,8 +1047,12 @@ class Library:
             del Item
             return True
 
-        with utils.SafeLock(LockPause):
-            Ret = ClassObject.change(Item, IncrementalSync)
+        try:
+            with utils.SafeLock(LockPause):
+                Ret = ClassObject.change(Item, IncrementalSync)
+        except Exception:
+            ce_sync_fast.discard_staged_fingerprints(self.ServerData['ServerId']) # [CE-OPT] Roll back staged fingerprints on sync error
+            raise
 
         ce_sync_fast.commit_fingerprint(self.ServerData['ServerId'], Item.get('Id'), CeDigest, staged=True) # [CE-OPT] Stage fingerprint until DB commit
 
@@ -1131,6 +1135,7 @@ class Library:
 
                 if Databases:
                     dbio.DBCloseRW(Databases, WorkerId, SQLs)
+                    ce_sync_fast.save_fingerprints(publish_staged=True, server_id=self.ServerData['ServerId']) # [CE-OPT] Publish fingerprints already committed on pause
 
                     if self.LockDBRWOpen.locked():
                         self.LockDBRWOpen.release()

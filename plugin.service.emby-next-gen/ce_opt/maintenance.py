@@ -253,6 +253,18 @@ def _load_referenced_textures(textures_db_path: Path) -> tuple[bool, set[str]]:
     return bool(referenced), referenced
 
 
+def _db_change_stamp(db_path: Path) -> tuple[float, int, float, int]:
+    """Return (db_mtime, db_size, wal_mtime, wal_size) so SQLite WAL writes are detected."""
+    st = db_path.stat()
+    wal = Path(f"{db_path}-wal")
+    try:
+        wst = wal.stat()
+        wal_sig = (wst.st_mtime, wst.st_size)
+    except OSError:
+        wal_sig = (0.0, 0)
+    return (st.st_mtime, st.st_size, wal_sig[0], wal_sig[1])
+
+
 def safe_clear_orphan_thumbnails(
     textures_db_path: str | Path,
     thumbnails_dir: str | Path,
@@ -261,7 +273,7 @@ def safe_clear_orphan_thumbnails(
     """Re-scan and delete only verified orphan thumbnails after explicit user confirmation.
 
     Revalidates file/parent non-symlink status, file age, and latest Textures13.db
-    references if the DB mtime changed during cleanup.
+    references if the DB or its `-wal` sidecar changed during cleanup.
     """
     tex_path = Path(textures_db_path)
     thumb_root = Path(thumbnails_dir)
@@ -269,7 +281,7 @@ def safe_clear_orphan_thumbnails(
         return False, 0, 0
 
     try:
-        db_mtime_before = tex_path.stat().st_mtime
+        db_stamp_before = _db_change_stamp(tex_path)
     except OSError:
         return False, 0, 0
 
@@ -287,12 +299,12 @@ def safe_clear_orphan_thumbnails(
 
     for fpath in orphans:
         try:
-            cur_db_mtime = tex_path.stat().st_mtime
-            if cur_db_mtime != db_mtime_before:
+            cur_db_stamp = _db_change_stamp(tex_path)
+            if cur_db_stamp != db_stamp_before:
                 ref_ok, referenced = _load_referenced_textures(tex_path)
                 if not ref_ok:
                     break
-                db_mtime_before = cur_db_mtime
+                db_stamp_before = cur_db_stamp
 
             parent = fpath.parent
             if parent.is_symlink() or parent.parent.resolve() != thumb_root.resolve():
@@ -359,10 +371,11 @@ def collect_health_report(
 
     missing_kodi_file_ids: set[int] = set()
 
+    emby_con = None
     if emby_db_path and os.path.isfile(emby_db_path):
-        con = _connect_ro(emby_db_path)
         try:
-            cur = con.cursor()
+            emby_con = _connect_ro(emby_db_path)
+            cur = emby_con.cursor()
             ce_idxs = [
                 r[0]
                 for r in cur.execute(
@@ -371,7 +384,10 @@ def collect_health_report(
             ]
             ms_total = cur.execute("SELECT COUNT(*) FROM MediaSources").fetchone()[0]
             ms_http = cur.execute("SELECT COUNT(*) FROM MediaSources WHERE Path LIKE 'http%'").fetchone()[0]
-            ms_smb = cur.execute("SELECT COUNT(*) FROM MediaSources WHERE Path LIKE '\\%' OR Path LIKE 'smb://%'").fetchone()[0]
+            ms_smb = cur.execute(
+                "SELECT COUNT(*) FROM MediaSources "
+                "WHERE Path LIKE '\\%' OR Path LIKE 'smb://%' OR Path LIKE 'nfs://%' OR Path LIKE '/%'"
+            ).fetchone()[0]
             ms_items = cur.execute("SELECT COUNT(DISTINCT EmbyId) FROM MediaSources").fetchone()[0]
             ms_missing = cur.execute(
                 "SELECT COUNT(DISTINCT m.EmbyId) FROM MediaSources m "
@@ -400,69 +416,84 @@ def collect_health_report(
                 "items_missing_videostreams": ms_missing,
                 "items_healable_local": 0,
             }
-        finally:
-            con.close()
+        except sqlite3.Error:
+            if emby_con is not None:
+                try:
+                    emby_con.close()
+                except Exception:
+                    pass
+                emby_con = None
 
-    if video_db_path and os.path.isfile(video_db_path):
-        con = _connect_ro(video_db_path)
-        try:
-            cur = con.cursor()
-            cols = {r[1] for r in cur.execute("PRAGMA table_info(streamdetails)").fetchall()}
-            has_avdv = {"strHdrTypeAlt", "strDvProfile", "strAudioProfile"}.issubset(cols)
-            mv_tot = cur.execute("SELECT COUNT(*) FROM movie").fetchone()[0]
-            mv_sd = cur.execute(
-                "SELECT COUNT(DISTINCT m.idFile) FROM movie m JOIN streamdetails s ON m.idFile=s.idFile"
-            ).fetchone()[0]
-            ep_tot = cur.execute("SELECT COUNT(*) FROM episode").fetchone()[0]
-            ep_sd = cur.execute(
-                "SELECT COUNT(DISTINCT e.idFile) FROM episode e JOIN streamdetails s ON e.idFile=s.idFile"
-            ).fetchone()[0]
-            bookmarks = cur.execute("SELECT COUNT(*) FROM bookmark").fetchone()[0]
-            dv_prof_cnt = 0
-            audio_prof_cnt = 0
-            badge_cand_cnt = 0
-            if has_avdv:
-                dv_prof_cnt = cur.execute(
-                    "SELECT COUNT(*) FROM streamdetails WHERE iStreamType=0 AND IFNULL(strDvProfile,'')!=''"
+    try:
+        if video_db_path and os.path.isfile(video_db_path):
+            con = None
+            try:
+                con = _connect_ro(video_db_path)
+                cur = con.cursor()
+                cols = {r[1] for r in cur.execute("PRAGMA table_info(streamdetails)").fetchall()}
+                has_avdv = {"strHdrTypeAlt", "strDvProfile", "strAudioProfile"}.issubset(cols)
+                mv_tot = cur.execute("SELECT COUNT(*) FROM movie").fetchone()[0]
+                mv_sd = cur.execute(
+                    "SELECT COUNT(DISTINCT m.idFile) FROM movie m JOIN streamdetails s ON m.idFile=s.idFile"
                 ).fetchone()[0]
-                audio_prof_cnt = cur.execute(
-                    "SELECT COUNT(*) FROM streamdetails WHERE iStreamType=1 AND IFNULL(strAudioProfile,'')!=''"
+                ep_tot = cur.execute("SELECT COUNT(*) FROM episode").fetchone()[0]
+                ep_sd = cur.execute(
+                    "SELECT COUNT(DISTINCT e.idFile) FROM episode e JOIN streamdetails s ON e.idFile=s.idFile"
                 ).fetchone()[0]
-                if emby_db_path and os.path.isfile(emby_db_path):
-                    econ = _connect_ro(emby_db_path)
-                    try:
-                        badge_cand_cnt = len(
-                            stream_meta.find_avdvplus_backfill_candidates(econ.cursor(), cur, include_broad=False)
-                        )
-                    finally:
-                        econ.close()
-                else:
-                    badge_cand_cnt = len(stream_meta.find_avdvplus_backfill_file_ids(cur, include_broad=False))
-            healable_local = 0
-            if missing_kodi_file_ids:
-                kfid_list = list(missing_kodi_file_ids)
-                for i in range(0, len(kfid_list), 500):
-                    chunk = kfid_list[i : i + 500]
-                    ph = ",".join("?" for _ in chunk)
-                    healable_local += cur.execute(
-                        f"SELECT COUNT(DISTINCT idFile) FROM streamdetails WHERE iStreamType=0 AND idFile IN ({ph})",
-                        chunk,
+                bookmarks = cur.execute("SELECT COUNT(*) FROM bookmark").fetchone()[0]
+                dv_prof_cnt = 0
+                audio_prof_cnt = 0
+                badge_cand_cnt = 0
+                if has_avdv:
+                    dv_prof_cnt = cur.execute(
+                        "SELECT COUNT(*) FROM streamdetails WHERE iStreamType=0 AND IFNULL(strDvProfile,'')!=''"
                     ).fetchone()[0]
-            if report["emby_db"]:
-                report["emby_db"]["items_healable_local"] = healable_local
-            report["video_db"] = {
-                "avdvplus_columns": has_avdv,
-                "movies_total": mv_tot,
-                "movies_missing_streams": max(0, mv_tot - mv_sd),
-                "episodes_total": ep_tot,
-                "episodes_missing_streams": max(0, ep_tot - ep_sd),
-                "bookmarks_total": bookmarks,
-                "dv_profile_populated": dv_prof_cnt,
-                "audio_profile_populated": audio_prof_cnt,
-                "avdvplus_backfill_candidates": badge_cand_cnt,
-            }
-        finally:
-            con.close()
+                    audio_prof_cnt = cur.execute(
+                        "SELECT COUNT(*) FROM streamdetails WHERE iStreamType=1 AND IFNULL(strAudioProfile,'')!=''"
+                    ).fetchone()[0]
+                    if emby_con is not None:
+                        badge_cand_cnt = len(
+                            stream_meta.find_avdvplus_backfill_candidates(emby_con.cursor(), cur, include_broad=False)
+                        )
+                    else:
+                        badge_cand_cnt = len(stream_meta.find_avdvplus_backfill_file_ids(cur, include_broad=False))
+                healable_local = 0
+                if missing_kodi_file_ids:
+                    kfid_list = list(missing_kodi_file_ids)
+                    for i in range(0, len(kfid_list), 500):
+                        chunk = kfid_list[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        healable_local += cur.execute(
+                            f"SELECT COUNT(DISTINCT idFile) FROM streamdetails WHERE iStreamType=0 AND idFile IN ({ph})",
+                            chunk,
+                        ).fetchone()[0]
+                if report["emby_db"]:
+                    report["emby_db"]["items_healable_local"] = healable_local
+                report["video_db"] = {
+                    "avdvplus_columns": has_avdv,
+                    "movies_total": mv_tot,
+                    "movies_missing_streams": max(0, mv_tot - mv_sd),
+                    "episodes_total": ep_tot,
+                    "episodes_missing_streams": max(0, ep_tot - ep_sd),
+                    "bookmarks_total": bookmarks,
+                    "dv_profile_populated": dv_prof_cnt,
+                    "audio_profile_populated": audio_prof_cnt,
+                    "avdvplus_backfill_candidates": badge_cand_cnt,
+                }
+            except sqlite3.Error:
+                pass
+            finally:
+                if con is not None:
+                    try:
+                        con.close()
+                    except Exception:
+                        pass
+    finally:
+        if emby_con is not None:
+            try:
+                emby_con.close()
+            except Exception:
+                pass
 
     return report
 
@@ -562,7 +593,10 @@ def safe_clear_rollback(rollback_dir: str | Path) -> tuple[bool, int]:
         return False, 0
     bytes_before, _ = _dir_size_and_count(p)
     shutil.rmtree(p, ignore_errors=True)
-    return True, bytes_before
+    bytes_after, files_after = _dir_size_and_count(p) if p.exists() else (0, 0)
+    freed = max(0, bytes_before - bytes_after)
+    removed_all = (not p.exists()) or (files_after == 0 and bytes_after == 0)
+    return removed_all, freed
 
 
 def build_menu_entries(report: dict[str, Any]) -> list[str]:

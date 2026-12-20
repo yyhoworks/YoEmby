@@ -54,6 +54,7 @@ ProgressBarEnable = -1
 def PlayerCommands():
     if utils.DebugLog: xbmc.log("EMBY.helper.player (DEBUG): THREAD: --->[ player commands ]", 1) # LOGDEBUG
     # [CE-OPT] Protect single PlayerCommands thread so transient playback errors never kill event sync
+    Backoff = ce_safety.ErrorBackoff()
     while not utils.SystemShutdown:
         try:
             _PlayerCommands_loop()
@@ -62,6 +63,8 @@ def PlayerCommands():
             xbmc.log(f"EMBY.helper.player: PlayerCommands recovered from error: {Error}", 3) # LOGERROR
             if not ce_config.is_enabled("ce_safe_workers"):
                 raise
+            if not utils.SystemShutdown:
+                Backoff.wait(utils.sleep)
 
 def _PlayerCommands_loop():
     global PlayerBusyDelay
