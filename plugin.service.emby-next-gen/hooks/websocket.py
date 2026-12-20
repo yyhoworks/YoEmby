@@ -3,6 +3,7 @@ import json
 import xbmc
 from helper import utils, playerops, queue, player
 from database import dbio
+from ce_opt import artwork as ce_artwork # [CE-OPT] Refresh library node index.xml when Emby updates a library cover
 from ce_opt import sync_fast as ce_sync_fast # [CE-OPT] LibraryChanged debounce & fingerprint invalidation
 
 class WebSocket:
@@ -404,6 +405,8 @@ class WebSocket:
 
                 # [CE-OPT] Coalesce bursty LibraryChanged remove/update events to avoid O(N^2) season storms
                 self._ce_coalescer.submit(IncomingData['Data']['ItemsRemoved'], UpdateItemIds)
+                # [CE-OPT] Refresh library node index.xml when an Emby library itself is updated
+                ce_artwork.maybe_refresh_changed_view_nodes(self.library.Views, IncomingData['Data'], start_thread_fn=utils.start_thread, is_shutdown_fn=lambda: bool(utils.SystemShutdown), log_fn=xbmc.log)
             elif IncomingData['MessageType'] == 'ServerRestarting':
                 xbmc.log(f"EMBY.hooks.websocket: [ Emby server {self.ServerData['ServerId']}: ServerRestarting ]", 1) # LOGINFO
                 self.close_EmbyServerBusy()

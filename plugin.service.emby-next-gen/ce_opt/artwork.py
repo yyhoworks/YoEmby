@@ -9,13 +9,27 @@
 
 from __future__ import annotations
 
+import re
 import struct
+import threading
+from typing import Any, Callable
 from urllib.parse import urlencode
 
 from . import config
 
 _BACKDROP_TYPES = frozenset(("Backdrop", "Banner"))
 _CHAPTER_TYPES = frozenset(("Chapter",))
+_ICON_TAG_RE = re.compile(r"<icon>(.*?)</icon>", re.DOTALL)
+_DEFAULT_NODE_ICONS = frozenset((
+    "DefaultTVShows.png",
+    "DefaultMovies.png",
+    "DefaultMusicVideos.png",
+    "DefaultMusicSongs.png",
+    "special://home/addons/plugin.service.emby-next-gen/resources/icon.png",
+))
+_VIEW_REFRESH_LOCK = threading.Lock()
+_VIEW_REFRESH_ACTIVE: dict[str, object] = {}
+_VIEW_REFRESH_PENDING: set[str] = set()
 
 
 def _resize_params(image_type: str) -> dict[str, int]:
@@ -110,3 +124,129 @@ def parse_webp_dimensions(data: bytes) -> tuple[int, int]:
         return 0, 0
 
     return 0, 0
+
+
+def _is_managed_node_icon(icon_text: str) -> bool:
+    """Return True if an index.xml <icon> is Emby-managed rather than a manual local override."""
+    cleaned = str(icon_text or "").strip()
+    if not cleaned or cleaned in _DEFAULT_NODE_ICONS:
+        return True
+    normalized = cleaned.replace("\\", "/").lower()
+    if "127.0.0.1:57342/picture/" in normalized or "127.0.0.1%3a57342%2fpicture%2f" in normalized:
+        return True
+    if "plugin.service.emby-next-gen/temp/" in normalized:
+        return True
+    return False
+
+
+def sync_existing_node_icon(
+    file_path: str,
+    new_icon_encoded: str,
+    *,
+    read_fn: Callable[[str], Any],
+    write_fn: Callable[[str, bytes], Any],
+) -> bool:
+    """Update an existing Emby-managed node index.xml <icon> in-place when changed.
+
+    Fail-closed on empty/failed reads or missing <icon> tags so transient I/O
+    errors never overwrite an existing (or user-customized) index.xml.
+    Returns True iff the file was updated.
+    """
+    if not config.is_enabled("ce_sync_node_icons"):
+        return False
+
+    raw_existing = read_fn(file_path)
+    if isinstance(raw_existing, (bytes, bytearray)):
+        existing_text = bytes(raw_existing).decode("utf-8", errors="replace")
+    else:
+        existing_text = str(raw_existing or "")
+
+    if not existing_text.strip():
+        return False
+
+    match = _ICON_TAG_RE.search(existing_text)
+    if match is None:
+        return False
+
+    current_icon = match.group(1)
+    if current_icon == new_icon_encoded:
+        return False
+
+    if not _is_managed_node_icon(current_icon):
+        return False
+
+    updated_text = _ICON_TAG_RE.sub(lambda _m: f"<icon>{new_icon_encoded}</icon>", existing_text, count=1)
+    write_fn(file_path, updated_text.encode("utf-8"))
+    return True
+
+
+def maybe_refresh_changed_view_nodes(
+    views_obj: Any,
+    library_changed_data: Any,
+    *,
+    start_thread_fn: Callable[[Callable[..., Any], tuple[Any, ...]], Any],
+    is_shutdown_fn: Callable[[], bool] | None = None,
+    log_fn: Callable[[str, int], Any] | None = None,
+) -> bool:
+    """Refresh library view icons asynchronously when WebSocket LibraryChanged updates a view ID."""
+    if not config.is_enabled("ce_sync_node_icons"):
+        return False
+    if is_shutdown_fn is not None and is_shutdown_fn():
+        return False
+    if views_obj is None or not isinstance(library_changed_data, dict):
+        return False
+
+    items_updated = library_changed_data.get("ItemsUpdated") or ()
+    view_items = getattr(views_obj, "ViewItems", None) or {}
+    if not items_updated or not view_items:
+        return False
+
+    view_keys = {str(k) for k in view_items.keys()}
+    if not any(str(item_id) in view_keys for item_id in items_updated):
+        return False
+
+    server_data = getattr(views_obj, "ServerData", None)
+    server_id = str(server_data.get("ServerId", "")) if isinstance(server_data, dict) else ""
+    token = object()
+
+    with _VIEW_REFRESH_LOCK:
+        if server_id in _VIEW_REFRESH_ACTIVE:
+            _VIEW_REFRESH_PENDING.add(server_id)
+            return True
+        _VIEW_REFRESH_ACTIVE[server_id] = token
+
+    def _worker() -> None:
+        try:
+            while True:
+                if is_shutdown_fn is not None and is_shutdown_fn():
+                    break
+                try:
+                    views_obj.update_views()
+                    if is_shutdown_fn is not None and is_shutdown_fn():
+                        break
+                    views_obj.update_nodes()
+                except Exception as exc:
+                    if log_fn is not None:
+                        log_fn(f"EMBY.ce_opt.artwork: library node icon refresh failed: {exc}", 2)
+                with _VIEW_REFRESH_LOCK:
+                    if server_id in _VIEW_REFRESH_PENDING and (is_shutdown_fn is None or not is_shutdown_fn()):
+                        _VIEW_REFRESH_PENDING.discard(server_id)
+                        continue
+                    if _VIEW_REFRESH_ACTIVE.get(server_id) is token:
+                        _VIEW_REFRESH_ACTIVE.pop(server_id, None)
+                    break
+        finally:
+            with _VIEW_REFRESH_LOCK:
+                if _VIEW_REFRESH_ACTIVE.get(server_id) is token:
+                    _VIEW_REFRESH_ACTIVE.pop(server_id, None)
+                    _VIEW_REFRESH_PENDING.discard(server_id)
+
+    try:
+        start_thread_fn(_worker, ())
+    except Exception:
+        with _VIEW_REFRESH_LOCK:
+            if _VIEW_REFRESH_ACTIVE.get(server_id) is token:
+                _VIEW_REFRESH_ACTIVE.pop(server_id, None)
+                _VIEW_REFRESH_PENDING.discard(server_id)
+        return False
+    return True

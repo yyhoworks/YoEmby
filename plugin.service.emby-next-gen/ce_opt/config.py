@@ -43,6 +43,7 @@ DEFAULTS: dict[str, Any] = {
     "ce_artwork_backdrop_width": 1920,
     "ce_artwork_quality": 85,
     "ce_artwork_webp": True,
+    "ce_sync_node_icons": True,
     "ce_skip_chapter_bookmarks": False,
     # Batch 6: CoreELEC pure-cinema lite mode (prune unused themes/cinema/rollback/menus)
     "ce_lite_mode": True,

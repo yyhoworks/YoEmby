@@ -3,6 +3,7 @@ import xbmcvfs
 import xbmc
 from helper import utils
 from database import dbio
+from ce_opt import artwork as ce_artwork # [CE-OPT] Sync updated library cover icons into existing node index.xml
 
 NodexIndexAlphabet = {"0": "02", "1": "03", "2": "04", "3": "05", "4": "06", "5": "07", "6": "08", "7": "09", "8": "10", "9": "11", "a": "12", "b": "13", "c": "14", "d": "15", "e": "16", "f": "17", "g": "18", "h": "19", "i": "20", "j": "21", "k": "22", "l": "23", "m": "24", "n": "25", "o": "26", "p": "27", "q": "28", "r": "29", "s": "30", "t": "31", "u": "32", "v": "33", "w": "34", "x": "35", "y": "36", "z": "37"}
 
@@ -350,6 +351,7 @@ class Views:
     def update_nodes(self):
         self.Nodes = {"NodesDynamic": [], "NodesSynced": []}
         self.PictureNodes = {}
+        self._ce_icon_updates = 0 # [CE-OPT] Track existing index.xml icon updates
 
         for library_id, Data in list(self.ViewItems.items()):
             view = {'LibraryId': library_id, 'Name': Data[0], 'Tag': Data[0], 'ContentType': Data[1], "Icon": Data[2], 'FilteredName': utils.valid_Filename(Data[0]), "ServerId": self.ServerData["ServerId"]}
@@ -420,6 +422,10 @@ class Views:
         self.add_nodes({'ContentType': "rootvideo"}, False)
         self.add_nodes({'ContentType': "rootaudio"}, True)
         self.add_nodes({'ContentType': "rootvideo"}, True)
+
+        if self._ce_icon_updates and not utils.SystemShutdown: # [CE-OPT] Refresh widgets when library covers changed
+            xbmc.log(f"EMBY.emby.views: [CE-OPT] Synced updated library node icons ({self._ce_icon_updates} updated)", 1)
+            utils.refresh_widgets(True)
 
     def update_views(self):
         Data = self.API.get_views()
@@ -531,6 +537,8 @@ class Views:
                 Data += f'    <icon>{utils.encode_XML(view["Icon"])}</icon>\n'
                 Data += '</node>'
                 utils.writeFile(FilePath, Data.encode("utf-8"))
+            elif ce_artwork.sync_existing_node_icon(FilePath, utils.encode_XML(view["Icon"]), read_fn=utils.readFileString, write_fn=utils.writeFile): # [CE-OPT] Sync updated Emby library cover icon
+                self._ce_icon_updates = getattr(self, "_ce_icon_updates", 0) + 1 # [CE-OPT]
         elif view['ContentType'] == "rootvideo":
             folder = "special://profile/library/video/"
             utils.mkDir(folder)

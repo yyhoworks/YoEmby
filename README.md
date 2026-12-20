@@ -18,7 +18,7 @@ YoLink (STRM / 302) + NAS SMB ──▶ Emby Server ──▶ YoEmby (同步 / 5
 
 ## 实测效果（CoreELEC 21.3 `avdvplus` / S905X4）
 
-| 指标 | 改造前基线 | YoEmby (`v12.4.24-ce.11`) | 改善 |
+| 指标 | 改造前基线 | YoEmby (`v12.4.24-ce.12`) | 改善 |
 | :--- | :--- | :--- | :--- |
 | `Episode.EmbyPresentationKey` 200 次查询 | `455.30 ms`（`2.276 ms/q` 全表扫描） | **`13.57 ms`**（`0.068 ms/q` 覆盖索引） | **33.6× 加速** |
 | Kodi 空闲常驻内存 `VmRSS` | `~811 MB`（同步峰值 `1.6 GB`） | **`516~536 MB`**（实测 `521.3 MB` 稳定） | **-275~295 MB** |
