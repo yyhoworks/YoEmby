@@ -179,7 +179,7 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
 
     idx_cur = int(edb.get("ce_indexes_present", 0))
     idx_exp = int(edb.get("ce_indexes_expected", 0))
-    idx_ok = idx_exp > 0 and idx_cur >= idx_exp
+    idx_ok = idx_exp > 0 and idx_cur >= idx_exp and bool(edb.get("ce_indexes_all_complete", True))
     idx_label = f"{idx_cur} / {idx_exp}" if idx_exp > 0 else p("未检测", "N/A")
     idx_pct = round(idx_cur * 100.0 / idx_exp, 1) if idx_exp > 0 else 0.0
 
@@ -215,7 +215,7 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
         + (1 if has_rollback else 0)
         + (1 if has_orphan_thumbs else 0)
         + (1 if has_badge_backfill else 0)
-        + (1 if idx_exp > 0 and idx_cur < idx_exp else 0)
+        + (1 if idx_exp > 0 and not idx_ok else 0)
     )
 
     idx_summary = (

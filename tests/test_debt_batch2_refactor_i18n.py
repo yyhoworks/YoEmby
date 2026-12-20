@@ -160,9 +160,39 @@ class TestBilingualI18nAndMultiServerHealth(unittest.TestCase):
             self.assertEqual(edb["servers_count"], 2)
             self.assertEqual(edb["ce_indexes_present"], len(db_opt.EMBY_ADDITIVE_INDEXES))
             self.assertEqual(edb["ce_indexes_expected"], 2 * len(db_opt.EMBY_ADDITIVE_INDEXES))
+            self.assertFalse(edb["ce_indexes_all_complete"])
             self.assertEqual(edb["mediasources_total"], 2)
             self.assertEqual(edb["mediasources_smb"], 1)
             self.assertEqual(edb["mediasources_http"], 1)
+
+    def test_extra_prefixed_index_on_one_server_cannot_mask_missing_index_on_another(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db1 = root / "emby_s1.db"
+            db2 = root / "emby_s2.db"
+            self._create_emby_db(db1, [(1, "m1", "smb://nas/a.mkv")], create_indexes=True)
+            self._create_emby_db(db2, [(2, "m2", "smb://nas/b.mkv")], create_indexes=True)
+
+            # Add an extra unrelated idx_ce_* index on server 1, drop one expected index on server 2
+            c1 = sqlite3.connect(db1)
+            c1.execute("CREATE INDEX idx_ce_legacy_extra ON Movie (KodiFileId)")
+            c1.commit()
+            c1.close()
+            c2 = sqlite3.connect(db2)
+            c2.execute("DROP INDEX idx_ce_Video_KodiId")
+            c2.commit()
+            c2.close()
+
+            report = maintenance.collect_health_report(emby_db_paths=[db1, db2])
+            edb = report["emby_db"]
+            expected_total = 2 * len(db_opt.EMBY_ADDITIVE_INDEXES)
+            self.assertEqual(edb["ce_indexes_present"], expected_total - 1)
+            self.assertEqual(edb["ce_indexes_expected"], expected_total)
+            self.assertFalse(edb["ce_indexes_all_complete"])
+
+            data = maintenance.build_dashboard_data(report)
+            idx_card = data["pages"][1]["cards"][0]
+            self.assertEqual(idx_card["tone"], "warn")
 
     def test_english_locale_has_zero_chinese_in_dashboard_report_and_tuning(self) -> None:
         i18n.set_locale_override("en")

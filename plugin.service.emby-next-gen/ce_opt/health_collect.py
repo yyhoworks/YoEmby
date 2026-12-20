@@ -89,8 +89,10 @@ def collect_health_report(
 
     missing_kodi_file_ids: set[int] = set()
     emby_cons: list[sqlite3.Connection] = []
+    expected_idx_names = frozenset(name for name, _ddl in db_opt.EMBY_ADDITIVE_INDEXES)
     idx_present_total = 0
     idx_expected_total = 0
+    idx_all_complete = True
     ms_total = 0
     ms_http = 0
     ms_smb = 0
@@ -102,14 +104,18 @@ def collect_health_report(
         try:
             con = health_storage._connect_ro(db_p)
             cur = con.cursor()
-            ce_idxs = [
+            ce_idxs = {
                 r[0]
                 for r in cur.execute(
                     "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_ce_%'"
                 ).fetchall()
-            ]
-            idx_present_total += len(ce_idxs)
-            idx_expected_total += len(db_opt.EMBY_ADDITIVE_INDEXES)
+                if r and r[0]
+            }
+            matched_idxs = ce_idxs & expected_idx_names
+            idx_present_total += len(matched_idxs)
+            idx_expected_total += len(expected_idx_names)
+            if len(matched_idxs) < len(expected_idx_names):
+                idx_all_complete = False
             ms_total += cur.execute("SELECT COUNT(*) FROM MediaSources").fetchone()[0]
             ms_http += cur.execute("SELECT COUNT(*) FROM MediaSources WHERE Path LIKE 'http%'").fetchone()[0]
             ms_smb += cur.execute(
@@ -147,6 +153,7 @@ def collect_health_report(
             "servers_count": len(emby_cons),
             "ce_indexes_present": idx_present_total,
             "ce_indexes_expected": idx_expected_total,
+            "ce_indexes_all_complete": idx_all_complete,
             "mediasources_total": ms_total,
             "mediasources_http": ms_http,
             "mediasources_smb": ms_smb,

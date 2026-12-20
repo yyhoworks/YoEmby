@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import re
 import threading
-import weakref
+from collections import OrderedDict
 from typing import Any, Callable, Sequence
 
 from . import config
 
 _SCHEMA_LOCK = threading.Lock()
-_SCHEMA_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+_SCHEMA_CACHE_MAX = 8
+_SCHEMA_CACHE: OrderedDict[Any, bool] = OrderedDict()
 
 _DOVI_PROFILE_MAP = {
     "doviprofile42": ("4.2", "4.2"),
@@ -133,12 +134,19 @@ def enrich_audio_stream(raw_stream: dict[str, Any], stream_data: dict[str, Any])
 
 
 def has_avdvplus_streamdetails_columns(cursor: Any) -> bool:
-    """Return True if the video DB's `streamdetails` table has avdvplus extended columns."""
+    """Return True if the video DB's `streamdetails` table has avdvplus extended columns.
+
+    Keys a small bounded LRU directly on the live connection object (never raw `id()`),
+    so CPython `sqlite3.Connection` instances (which are non-weakrefable) still hit the
+    in-memory cache with zero address-reuse collisions.
+    """
     conn_obj = getattr(cursor, "connection", cursor)
     cacheable = True
     try:
         with _SCHEMA_LOCK:
             cached = _SCHEMA_CACHE.get(conn_obj)
+            if cached is not None:
+                _SCHEMA_CACHE.move_to_end(conn_obj)
     except TypeError:
         cacheable = False
         cached = None
@@ -155,6 +163,9 @@ def has_avdvplus_streamdetails_columns(cursor: Any) -> bool:
         try:
             with _SCHEMA_LOCK:
                 _SCHEMA_CACHE[conn_obj] = supported
+                _SCHEMA_CACHE.move_to_end(conn_obj)
+                while len(_SCHEMA_CACHE) > _SCHEMA_CACHE_MAX:
+                    _SCHEMA_CACHE.popitem(last=False)
         except TypeError:
             pass
     return supported

@@ -26,15 +26,18 @@ class TestStreamMetaWeakCache(unittest.TestCase):
     def tearDown(self) -> None:
         stream_meta.clear_schema_cache()
 
-    def test_weak_schema_cache_does_not_leak_or_collide_after_close(self) -> None:
-        # 1. Plain connection without avdvplus columns
+    def test_bounded_conn_schema_cache_hits_and_never_collides_after_close(self) -> None:
+        # 1. Plain connection without avdvplus columns caches False on real sqlite3.Connection
         c1 = sqlite3.connect(":memory:")
         c1.execute("CREATE TABLE streamdetails (idFile INTEGER, iStreamType INTEGER, strHdrType TEXT)")
         self.assertFalse(stream_meta.has_avdvplus_streamdetails_columns(c1.cursor()))
+        self.assertIn(c1, stream_meta._SCHEMA_CACHE)
+        # Second call hits cache even if schema were mutated in-memory
+        c1.execute("ALTER TABLE streamdetails ADD COLUMN strHdrTypeAlt TEXT")
+        c1.execute("ALTER TABLE streamdetails ADD COLUMN strDvProfile TEXT")
+        c1.execute("ALTER TABLE streamdetails ADD COLUMN strAudioProfile TEXT")
+        self.assertFalse(stream_meta.has_avdvplus_streamdetails_columns(c1.cursor()))
         c1.close()
-        del c1
-        gc.collect()
-        self.assertEqual(len(stream_meta._SCHEMA_CACHE), 0)
 
         # 2. New connection with avdvplus columns must never inherit stale cached False
         c2 = sqlite3.connect(":memory:")
@@ -44,7 +47,16 @@ class TestStreamMetaWeakCache(unittest.TestCase):
             "strHdrTypeAlt TEXT, strDvProfile TEXT, strAudioProfile TEXT)"
         )
         self.assertTrue(stream_meta.has_avdvplus_streamdetails_columns(c2.cursor()))
+        self.assertIn(c2, stream_meta._SCHEMA_CACHE)
         c2.close()
+
+        # 3. Cache size stays strictly bounded at _SCHEMA_CACHE_MAX
+        for _ in range(stream_meta._SCHEMA_CACHE_MAX + 5):
+            cx = sqlite3.connect(":memory:")
+            cx.execute("CREATE TABLE streamdetails (idFile INTEGER)")
+            stream_meta.has_avdvplus_streamdetails_columns(cx.cursor())
+            cx.close()
+        self.assertLessEqual(len(stream_meta._SCHEMA_CACHE), stream_meta._SCHEMA_CACHE_MAX)
 
     def test_non_weakrefable_cursor_falls_back_cleanly(self) -> None:
         class _SlotsCursor:
