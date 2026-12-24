@@ -82,6 +82,53 @@ class PlayBridgeTests(unittest.TestCase):
             "davs://cloud.example.test/dav/A.mkv",
         )
 
+    def test_sanitize_handles_at_sign_in_password_and_preserves_path_at(self):
+        self.assertEqual(
+            play_bridge.sanitize_real_path("smb://demo_user:p@ss@nas.lan/Movies/Film.mkv"),
+            "smb://nas.lan/Movies/Film.mkv",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path("smb://demo_user:p@ss@word@nas.lan:445/Movies/film@2026.mkv"),
+            "smb://nas.lan:445/Movies/film@2026.mkv",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path("dav://demo_user:a@b@cloud.example.test/dav/A@1.mkv?token=secret#frag"),
+            "dav://cloud.example.test/dav/A@1.mkv",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path("https://demo_user:p@ss@emby.example.com:8920/emby/Videos/1/stream?api_key=xyz#t=5"),
+            "https://emby.example.com:8920/emby/Videos/1/stream",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path("smb://demo_user:p@ss@nas.lan"),
+            "smb://nas.lan",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path("smb://nas.lan/Movies/film@2026.mkv"),
+            "smb://nas.lan/Movies/film@2026.mkv",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path(r"\\192.168.1.10\Movies\film@2026.mkv"),
+            r"\\192.168.1.10\Movies\film@2026.mkv",
+        )
+        # Mixed-case schemes, bracketed IPv6 hosts with ports, malformed/empty userinfo, and Kodi pipe options
+        self.assertEqual(
+            play_bridge.sanitize_real_path("SMB://demo_user:p@ss@[2001:db8::1]:445/Movies/Demo.mkv"),
+            "SMB://[2001:db8::1]:445/Movies/Demo.mkv",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path("HTTPS://demo_user:p@ss@[::ffff:192.168.1.2]:8920/emby/stream?api_key=x|User-Agent=Kodi"),
+            "HTTPS://[::ffff:192.168.1.2]:8920/emby/stream",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path("DAVS://:p@ss@cloud.example.test/dav/A.mkv?k=1"),
+            "DAVS://cloud.example.test/dav/A.mkv",
+        )
+        self.assertEqual(
+            play_bridge.sanitize_real_path("smb://@nas.lan/Movies/A.mkv"),
+            "smb://nas.lan/Movies/A.mkv",
+        )
+
     def test_classify_source_matrix(self):
         self.assertEqual(
             play_bridge.classify_source(
@@ -165,6 +212,16 @@ class PlayBridgeTests(unittest.TestCase):
         self.assertTrue(play_bridge.is_lan_host("fd12:3456:789a::1"))
         self.assertTrue(play_bridge.is_lan_host("fe80::1"))
         self.assertTrue(play_bridge.is_lan_host("nas"))
+
+    def test_ipv4_mapped_ipv6_lan_classification(self):
+        self.assertTrue(play_bridge.is_lan_host("::ffff:192.168.1.2"))
+        self.assertTrue(play_bridge.is_lan_host("[::ffff:10.0.0.5]"))
+        self.assertTrue(play_bridge.is_lan_host("::ffff:127.0.0.1"))
+        self.assertTrue(play_bridge.is_lan_host("::ffff:100.64.0.2"))
+        self.assertTrue(play_bridge.is_lan_host("::ffff:c0a8:0102"))
+        self.assertFalse(play_bridge.is_lan_host("::ffff:198.51.100.12"))
+        self.assertTrue(play_bridge.is_lan_server_url("http://[::ffff:192.168.1.2]:8096"))
+        self.assertFalse(play_bridge.is_lan_server_url("https://[::ffff:198.51.100.12]:8920"))
 
     def test_publish_respects_kill_switch(self):
         ce_config._STATE["ce_play_bridge"] = False

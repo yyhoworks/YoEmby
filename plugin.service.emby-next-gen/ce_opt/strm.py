@@ -18,6 +18,7 @@ _DV_TEXT_RE = re.compile(r"(?<![a-z0-9])(dv|dovi|dolby[\s._-]*vision)(?![a-z0-9]
 _HDR10PLUS_TEXT_RE = re.compile(r"(?<![a-z0-9])(hdr10\+|hdr10plus|hdr10[\s._-]*plus)(?![a-z0-9])", re.IGNORECASE)
 _HDR_TEXT_RE = re.compile(r"(?<![a-z0-9])(hdr10|hdr|hlg)(?![a-z0-9])", re.IGNORECASE)
 _REMUX_RE = re.compile(r"(?<![a-z0-9])(remux|bdmv|bluray[\s._-]*disc|uhd[\s._-]*bd)(?![a-z0-9])", re.IGNORECASE)
+_BARE_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 
 def is_local_path(path: str) -> bool:
@@ -103,9 +104,13 @@ def finalize_http_paths(
     return True
 
 
+def _escape_bare_percent(text: str) -> str:
+    return _BARE_PERCENT_RE.sub("%25", text)
+
+
 def prepare_redirect_location(raw_url: str) -> str:
-    """Safely percent-encode spaces/non-ASCII chars in HTTP 307 Location headers
-    while preserving already-encoded `%XX` sequences and URL structure.
+    """Safely percent-encode spaces/non-ASCII chars and bare `%` in HTTP 307
+    Location headers while preserving already-encoded `%XX` sequences and URL structure.
     """
     if not raw_url or not config.is_enabled("ce_strm_path_fix"):
         return raw_url
@@ -114,9 +119,9 @@ def prepare_redirect_location(raw_url: str) -> str:
         parts = urlsplit(url)
         if not parts.scheme or not parts.netloc:
             return url
-        safe_path = quote(parts.path, safe="/:@!$&'()*+,;=-._~%")
-        safe_query = quote(parts.query, safe="=&/:@!$'()*+,;?-._~%")
-        safe_frag = quote(parts.fragment, safe="/:?@-._~%")
+        safe_path = quote(_escape_bare_percent(parts.path), safe="/:@!$&'()*+,;=-._~%")
+        safe_query = quote(_escape_bare_percent(parts.query), safe="=&/:@!$'()*+,;?-._~%")
+        safe_frag = quote(_escape_bare_percent(parts.fragment), safe="/:?@-._~%")
         return urlunsplit((parts.scheme, parts.netloc, safe_path, safe_query, safe_frag))
     except Exception:
         return url

@@ -218,7 +218,7 @@ def _PlayerCommands_loop():
                         break
 
             # native content
-            if not QueuedPlayingItem and not FullPath.startswith("dav://127.0.0.1:57342") and not FullPath.startswith("http://127.0.0.1:57342") and not FullPath.startswith("/emby_addon_mode/"):
+            if not QueuedPlayingItem and (EmbyId or (KodiId and KodiType)) and not FullPath.startswith("dav://127.0.0.1:57342") and not FullPath.startswith("http://127.0.0.1:57342") and not FullPath.startswith("/emby_addon_mode/"): # [CE-OPT] Skip native DB lookup for unscraped non-library files (KodiType==0)
                 EmbyType = ""
 
                 # load native mode played content from database

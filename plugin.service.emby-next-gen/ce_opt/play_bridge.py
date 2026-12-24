@@ -49,7 +49,7 @@ _LAN_NETWORKS = (
     ipaddress.ip_network("fc00::/7"),
     ipaddress.ip_network("fe80::/10"),
 )
-_USERINFO_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@]+)@")
+_SCHEME_AUTHORITY_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)([^/?#]*)(.*)$")
 _EMBY_FOLDER_TABLES = {
     "movie": "Movie",
     "episode": "Episode",
@@ -65,6 +65,8 @@ def is_lan_host(host: str | None) -> bool | None:
         return None
     try:
         ip = ipaddress.ip_address(h)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
         return any(ip in net for net in _LAN_NETWORKS if ip.version == net.version)
     except ValueError:
         pass
@@ -92,7 +94,12 @@ def sanitize_real_path(path: str | None) -> str:
     low = text.lower()
     if low.startswith(("http://", "https://", "dav://", "davs://")):
         text = text.split("?", 1)[0].split("#", 1)[0]
-    text = _USERINFO_RE.sub(r"\1", text)
+    match = _SCHEME_AUTHORITY_RE.match(text)
+    if match is not None:
+        scheme, authority, suffix = match.groups()
+        at_idx = authority.rfind("@")
+        if at_idx != -1:
+            text = f"{scheme}{authority[at_idx + 1:]}{suffix}"
     return text
 
 

@@ -197,11 +197,16 @@ def maybe_refresh_changed_view_nodes(
         return False
 
     items_updated = library_changed_data.get("ItemsUpdated") or ()
-    view_items = getattr(views_obj, "ViewItems", None) or {}
+    snapshot_fn = getattr(views_obj, "get_view_items_snapshot", None)
+    if callable(snapshot_fn):
+        view_items = snapshot_fn() or {}
+    else:
+        raw_view_items = getattr(views_obj, "ViewItems", None) or {}
+        view_items = dict(list(raw_view_items.items()))
     if not items_updated or not view_items:
         return False
 
-    view_keys = {str(k) for k in view_items.keys()}
+    view_keys = {str(k) for k in view_items}
     if not any(str(item_id) in view_keys for item_id in items_updated):
         return False
 

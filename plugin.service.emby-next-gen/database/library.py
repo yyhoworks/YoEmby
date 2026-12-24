@@ -1283,7 +1283,7 @@ class Library:
                         LibrariesSelectedIds += (LibrarySyncedId,)
                         LibrariesSelected += ({'Id': LibrarySyncedId, 'Name': LibrarySyncedName},)
         else: # AddLibrarySelection
-            AvailableLibs = self.Views.ViewItems.copy()
+            AvailableLibs = self.Views.get_view_items_snapshot() # [CE-OPT] Locked snapshot of ViewItems
             PendingSyncAdded = embydb.get_LibraryAdd_EmbyLibraryIds()
 
             for AvailableLibId, AvailableLib in list(AvailableLibs.items()):

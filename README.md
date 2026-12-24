@@ -18,7 +18,7 @@ YoLink (STRM / 302) + NAS SMB ──▶ Emby Server ──▶ YoEmby (同步 / 5
 
 ## 实测效果（CoreELEC 21.3 `avdvplus` / S905X4）
 
-| 指标 | 改造前基线 | YoEmby (`v12.4.24-ce.12`) | 改善 |
+| 指标 | 改造前基线 | YoEmby (`v12.4.24-ce.13`) | 改善 |
 | :--- | :--- | :--- | :--- |
 | `Episode.EmbyPresentationKey` 200 次查询 | `455.30 ms`（`2.276 ms/q` 全表扫描） | **`13.57 ms`**（`0.068 ms/q` 覆盖索引） | **33.6× 加速** |
 | Kodi 空闲常驻内存 `VmRSS` | `~811 MB`（同步峰值 `1.6 GB`） | **`516~536 MB`**（实测 `521.3 MB` 稳定） | **-275~295 MB** |
@@ -54,11 +54,11 @@ YoLink (STRM / 302) + NAS SMB ──▶ Emby Server ──▶ YoEmby (同步 / 5
 ### 方式二：开发者本地校验与一键部署
 
 ```powershell
-# 运行守卫校验（版本锁、11 表契约、语法、上游 Diff 审计、126 项单元测试）
+# 运行守卫校验（版本锁、11 表契约、语法、上游 Diff 审计、145 项单元测试）
 python .\scripts\verify_guardrails.py
 
 # 打包并自动执行 ZIP 完整性与退役文件门禁校验
-python .\scripts\package_release.py --tag ce11
+python .\scripts\package_release.py --tag ce13
 
 # 通过打包+守卫校验并原子部署插件到 CoreELEC（自动轮转保留最近 5 份远端备份）
 .\scripts\deploy_to_ce.ps1
@@ -82,7 +82,7 @@ YoEmby/
 │   ├── package_release.py           # 确定性 ZIP 打包 + SHA-256 + 自动门禁核验
 │   ├── deploy_to_ce.ps1             # 打包校验 -> 停 Kodi -> 轮转备份 -> 原子部署 -> 启动
 │   └── inspect_ce.ps1               # 只读采集 CE 内存、数据库体积、最近日志与异常
-├── tests/                           # 126 项纯 Python 本地单元测试
+├── tests/                           # 145 项纯 Python 本地单元测试
 └── README.md
 ```
 

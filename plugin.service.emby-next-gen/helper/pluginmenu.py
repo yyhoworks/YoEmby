@@ -565,7 +565,7 @@ def manage_servers(ServerConnect):  # threaded by caller
             utils.update_SyncPause(utils.EmbyServers[ServerIds[Selection]].library.ServerDatabaseInitId, False)
             utils.EmbyServers[ServerIds[Selection]].library.RunJobs(False, False)
 
-            for LibraryId in utils.EmbyServers[ServerIds[Selection]].Views.ViewItems:
+            for LibraryId in utils.EmbyServers[ServerIds[Selection]].Views.get_view_items_snapshot(): # [CE-OPT] Locked snapshot of ViewItems to avoid concurrent mutation
                 utils.EmbyServers[ServerIds[Selection]].Views.delete_node_by_id(LibraryId, True)
 
             utils.EmbyServers[ServerIds[Selection]].ServerDisconnect()

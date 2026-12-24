@@ -159,6 +159,27 @@ class TestStrmAndMultiversion(unittest.TestCase):
         self.assertIn("sign=abc%20def&t=1", encoded)
         self.assertTrue(encoded.startswith("http://192.168.1.10:5244/d/"))
 
+    def test_prepare_redirect_location_escapes_bare_percent_only(self) -> None:
+        self.assertEqual(
+            strm.prepare_redirect_location("http://192.168.1.10:5244/d/100% Wolf.mkv"),
+            "http://192.168.1.10:5244/d/100%25%20Wolf.mkv",
+        )
+        # Already valid %25 and %20 must NOT be double-encoded
+        self.assertEqual(
+            strm.prepare_redirect_location("http://192.168.1.10:5244/d/100%25%20Wolf.mkv"),
+            "http://192.168.1.10:5244/d/100%25%20Wolf.mkv",
+        )
+        # Trailing %, 1-hex %2g, non-hex %ZZ, and % before non-ASCII all become %25; valid %aF preserved
+        encoded = strm.prepare_redirect_location("http://192.168.1.10:5244/d/a%2g%ZZ%aF%中文%?q=100%&ok=%20#s%1")
+        self.assertIn("/d/a%252g%25ZZ%aF%25", encoded)
+        self.assertIn("?q=100%25&ok=%20", encoded)
+        self.assertTrue(encoded.endswith("#s%251"))
+        # Bracketed IPv6 host and mixed-case scheme preserve host/port while encoding bare % and spaces
+        self.assertEqual(
+            strm.prepare_redirect_location("HTTPS://[::ffff:192.168.1.10]:8920/d/50% Off.mkv?k=1"),
+            "https://[::ffff:192.168.1.10]:8920/d/50%25%20Off.mkv?k=1",
+        )
+
     def test_multiversion_prefer_local_over_strm(self) -> None:
         config.set_override(ce_multiversion_policy="prefer_local")
         ws_sources = [

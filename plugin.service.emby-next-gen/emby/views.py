@@ -1,3 +1,4 @@
+import threading # [CE-OPT] Serialize Views updates against WebSocket refresh
 from urllib.parse import quote
 import xbmcvfs
 import xbmc
@@ -346,11 +347,30 @@ class Views:
         self.ViewItems = ViewItems
         self.Nodes = {"NodesDynamic": [], "NodesSynced": []}
         self.PictureNodes = {}
+        self._lock = threading.RLock() # [CE-OPT] Protect ViewItems/Nodes/index.xml against concurrent refreshes
+        self._build_nodes = None # [CE-OPT] Staging target for atomic Nodes publish
+        self._build_picture_nodes = None # [CE-OPT] Staging target for atomic PictureNodes publish
         self.update_nodes()
 
+    def get_view_items_snapshot(self): # [CE-OPT] Locked shallow snapshot for ViewItems readers
+        with self._lock:
+            return self.ViewItems.copy()
+
     def update_nodes(self):
-        self.Nodes = {"NodesDynamic": [], "NodesSynced": []}
-        self.PictureNodes = {}
+        with self._lock: # [CE-OPT] Serialize node rebuild and index.xml writes across threads
+            self._build_nodes = {"NodesDynamic": [], "NodesSynced": []}
+            self._build_picture_nodes = {}
+            try:
+                icon_updates = self._update_nodes_unlocked()
+            finally:
+                self._build_nodes = None
+                self._build_picture_nodes = None
+
+        if icon_updates and not utils.SystemShutdown: # [CE-OPT] Refresh widgets outside lock when library covers changed
+            xbmc.log(f"EMBY.emby.views: [CE-OPT] Synced updated library node icons ({icon_updates} updated)", 1)
+            utils.refresh_widgets(True)
+
+    def _update_nodes_unlocked(self):
         self._ce_icon_updates = 0 # [CE-OPT] Track existing index.xml icon updates
 
         for library_id, Data in list(self.ViewItems.items()):
@@ -422,10 +442,9 @@ class Views:
         self.add_nodes({'ContentType': "rootvideo"}, False)
         self.add_nodes({'ContentType': "rootaudio"}, True)
         self.add_nodes({'ContentType': "rootvideo"}, True)
-
-        if self._ce_icon_updates and not utils.SystemShutdown: # [CE-OPT] Refresh widgets when library covers changed
-            xbmc.log(f"EMBY.emby.views: [CE-OPT] Synced updated library node icons ({self._ce_icon_updates} updated)", 1)
-            utils.refresh_widgets(True)
+        self.Nodes = self._build_nodes # [CE-OPT] Atomic swap so lock-free readers never see empty/partial Nodes
+        self.PictureNodes = self._build_picture_nodes # [CE-OPT]
+        return self._ce_icon_updates # [CE-OPT] Return count so widget refresh runs outside lock
 
     def update_views(self):
         Data = self.API.get_views()
@@ -434,6 +453,8 @@ class Views:
             Libraries = Data['Items']
         else:
             return
+
+        updates = {} # [CE-OPT] Build updates outside lock, apply in-place to preserve shared ViewItems dict alias
 
         for library in Libraries:
             IconPath = ""
@@ -450,32 +471,37 @@ class Views:
             if "Primary" in library["ImageTags"]:
                 IconPath = utils.image_url_encode(f"http://127.0.0.1:57342/picture/{self.ServerData['ServerId']}/p-{library['Id']}-0-p-{library['ImageTags']['Primary']}", "unknown")
 
-            self.ViewItems[library['Id']] = [utils.decode_XML(library['Name']), library['ContentType'], IconPath]
+            updates[library['Id']] = [utils.decode_XML(library['Name']), library['ContentType'], IconPath]
+
+        with self._lock: # [CE-OPT] Serialize in-place ViewItems mutation with update_nodes
+            self.ViewItems.update(updates)
 
     # Remove playlist based on LibraryId
     def delete_playlist_by_id(self, LibraryId):
-        if LibraryId in self.ViewItems:
-            if self.ViewItems[LibraryId][1] in ('music', 'audiobooks', 'podcasts', 'playlistsaudio'):
+        view_item = self.get_view_items_snapshot().get(LibraryId) # [CE-OPT] Consistent locked ViewItems read
+        if view_item is not None:
+            if view_item[1] in ('music', 'audiobooks', 'podcasts', 'playlistsaudio'):
                 path = 'special://profile/playlists/music/'
             else:
                 path = 'special://profile/playlists/video/'
 
-            PlaylistPath = f"{path}emby_{self.ViewItems[LibraryId][0].replace(' ', '_')}.xsp"
+            PlaylistPath = f"{path}emby_{view_item[0].replace(' ', '_')}.xsp"
             utils.delFolder(PlaylistPath)
         else:
             xbmc.log(f"EMBY.emby.views: Delete playlist, library not found: {LibraryId}", 1) # LOGINFO
 
     def delete_node_by_id(self, LibraryId, RemoveServer=False):
-        if LibraryId in self.ViewItems:
+        view_item = self.get_view_items_snapshot().get(LibraryId) # [CE-OPT] Consistent locked ViewItems read
+        if view_item is not None:
             ContentTypes = []
 
-            if self.ViewItems[LibraryId][1] == "mixed":
+            if view_item[1] == "mixed":
                 ContentTypes.append('movies')
                 ContentTypes.append('tvshows')
                 ContentTypes.append('music')
                 ContentTypes.append('mixed')
             else:
-                ContentTypes.append(self.ViewItems[LibraryId][1])
+                ContentTypes.append(view_item[1])
 
             ContentTypes.append('podcasts')
             ContentTypes.append('channels')
@@ -487,17 +513,27 @@ class Views:
                 else:
                     path = "special://profile/library/video/"
 
-                NodePath = f"{path}emby_{ContentType}_{utils.valid_Filename(self.ViewItems[LibraryId][0])}/"
+                NodePath = f"{path}emby_{ContentType}_{utils.valid_Filename(view_item[0])}/"
                 utils.delFolder(NodePath)
 
                 if RemoveServer:
-                    NodePath = f"{path}emby_dynamic_{ContentType}_{utils.valid_Filename(self.ViewItems[LibraryId][0])}/"
+                    NodePath = f"{path}emby_dynamic_{ContentType}_{utils.valid_Filename(view_item[0])}/"
                     utils.delFolder(NodePath)
         else:
             xbmc.log(f"EMBY.emby.views: Delete node, library not found: {LibraryId}", 1) # LOGINFO
 
     # Create or update the video node file
     def add_nodes(self, view, Dynamic):
+        with self._lock: # [CE-OPT] Serialize direct callers (monitor.py) and never mutate published Nodes/PictureNodes in-place
+            if self._build_nodes is not None:
+                return self._add_nodes_unlocked(view, Dynamic, self._build_nodes, self._build_picture_nodes)
+            staged_nodes = {"NodesDynamic": list(self.Nodes["NodesDynamic"]), "NodesSynced": list(self.Nodes["NodesSynced"])}
+            staged_pictures = dict(self.PictureNodes)
+            self._add_nodes_unlocked(view, Dynamic, staged_nodes, staged_pictures)
+            self.Nodes = staged_nodes
+            self.PictureNodes = staged_pictures
+
+    def _add_nodes_unlocked(self, view, Dynamic, target_nodes, target_picture_nodes):
         if 'Icon' not in view or not view['Icon']:
             if view['ContentType'] == 'tvshows':
                 view['Icon'] = 'DefaultTVShows.png'
@@ -550,11 +586,11 @@ class Views:
         if Dynamic:
             if view['ContentType'] not in ("rootaudio", "rootvideo"):
                 if view['ContentType'] in ('music', 'audiobooks', 'podcasts', 'playlistsaudio'):
-                    self.Nodes['NodesDynamic'].append({'title': view['Name'], 'path': f"library://music/emby_dynamic_{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']})
+                    target_nodes['NodesDynamic'].append({'title': view['Name'], 'path': f"library://music/emby_dynamic_{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']}) # [CE-OPT] Write to staged Nodes
                 elif view['ContentType'] == "homephotos":
-                    self.Nodes['NodesDynamic'].append({'title': view['Name'], 'path': f"{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']}) # pictures
+                    target_nodes['NodesDynamic'].append({'title': view['Name'], 'path': f"{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']}) # pictures
                 else:
-                    self.Nodes['NodesDynamic'].append({'title': view['Name'], 'path': f"library://video/emby_dynamic_{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']})
+                    target_nodes['NodesDynamic'].append({'title': view['Name'], 'path': f"library://video/emby_dynamic_{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']})
 
                 NodeIndex = 0
 
@@ -589,10 +625,10 @@ class Views:
 
                     # Pictures
                     if view['ContentType'] == "homephotos":
-                        if f"{view['ContentType']}_{view['FilteredName']}/" not in self.PictureNodes:
-                            self.PictureNodes[f"{view['ContentType']}_{view['FilteredName']}/"] = ()
+                        if f"{view['ContentType']}_{view['FilteredName']}/" not in target_picture_nodes: # [CE-OPT] Write to staged PictureNodes
+                            target_picture_nodes[f"{view['ContentType']}_{view['FilteredName']}/"] = ()
 
-                        self.PictureNodes[f"{view['ContentType']}_{view['FilteredName']}/"] += ((node[1], FilePath, f'plugin://plugin.service.emby-next-gen/?mode=browse&id={view["LibraryId"]}&parentid={view["LibraryId"]}&libraryid={view["LibraryId"]}&content={node[3]}&server={view["ServerId"]}&query={node[0]}&contentsupported={ContentSupported}', node[2]),)
+                        target_picture_nodes[f"{view['ContentType']}_{view['FilteredName']}/"] += ((node[1], FilePath, f'plugin://plugin.service.emby-next-gen/?mode=browse&id={view["LibraryId"]}&parentid={view["LibraryId"]}&libraryid={view["LibraryId"]}&content={node[3]}&server={view["ServerId"]}&query={node[0]}&contentsupported={ContentSupported}', node[2]),)
                         continue
 
                     FilePath = f"{folder}{node[0].lower()}_{node[3].lower()}.xml"
@@ -644,13 +680,13 @@ class Views:
                         Data += '</node>'
                         utils.writeFile(FilePath, Data.encode("utf-8"))
 
-                    self.Nodes['NodesDynamic'].append({'title': node[1], 'path': NodePath, 'icon': node[2]})
+                    target_nodes['NodesDynamic'].append({'title': node[1], 'path': NodePath, 'icon': node[2]}) # [CE-OPT] Write to staged Nodes
         else: # Synced nodes
             if view['ContentType'] not in ("rootaudio", "rootvideo"):
                 if view['ContentType'] in ('music', 'audiobooks', 'podcasts', 'playlistsaudio'):
-                    self.Nodes['NodesSynced'].append({'title': view['Name'], 'path': f"library://music/emby_{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']})
+                    target_nodes['NodesSynced'].append({'title': view['Name'], 'path': f"library://music/emby_{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']})
                 else:
-                    self.Nodes['NodesSynced'].append({'title': view['Name'], 'path': f"library://video/emby_{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']})
+                    target_nodes['NodesSynced'].append({'title': view['Name'], 'path': f"library://video/emby_{view['ContentType']}_{view['FilteredName']}/", 'icon': view['Icon']})
 
             NodeIndex = 0
 
@@ -674,10 +710,10 @@ class Views:
                             NodeAdd = utils.BoxSetsToTags
 
                         if NodeAdd:
-                            self.Nodes['NodesSynced'].append(NodeData)
+                            target_nodes['NodesSynced'].append(NodeData) # [CE-OPT] Write to staged Nodes
                         else:
-                            if NodeData in self.Nodes['NodesSynced']:
-                                del self.Nodes['NodesSynced'][self.Nodes['NodesSynced'].index(NodeData)]
+                            if NodeData in target_nodes['NodesSynced']:
+                                del target_nodes['NodesSynced'][target_nodes['NodesSynced'].index(NodeData)]
 
                     if len(node) == 9:
                         FolderPath = f"{folder}{node[8][0]}/"
