@@ -18,7 +18,7 @@ YoLink (STRM / 302) + NAS SMB ──▶ Emby Server ──▶ YoEmby (同步 / 5
 
 ## 实测效果（CoreELEC 21.3 `avdvplus` / S905X4）
 
-| 指标 | 改造前基线 | YoEmby (`v12.4.24-ce.13`) | 改善 |
+| 指标 | 改造前基线 | YoEmby (`v12.4.24-ce.14`) | 改善 |
 | :--- | :--- | :--- | :--- |
 | `Episode.EmbyPresentationKey` 200 次查询 | `455.30 ms`（`2.276 ms/q` 全表扫描） | **`13.57 ms`**（`0.068 ms/q` 覆盖索引） | **33.6× 加速** |
 | Kodi 空闲常驻内存 `VmRSS` | `~811 MB`（同步峰值 `1.6 GB`） | **`516~536 MB`**（实测 `521.3 MB` 稳定） | **-275~295 MB** |
@@ -51,14 +51,20 @@ YoLink (STRM / 302) + NAS SMB ──▶ Emby Server ──▶ YoEmby (同步 / 5
 2. 在 CoreELEC / Kodi 中进入 **插件 → 从 ZIP 文件安装**，选择压缩包覆盖安装。
 3. 重启 Kodi（或 SSH 执行 `systemctl restart kodi`），即可在 **YoEmby 设置 → YoEmby 优化** 中查看与管理。
 
+> [!WARNING]
+> **防止被上游官方仓库自动覆盖为 `12.5.x` 触发清库**：
+> YoEmby 为兼容 YoPlayer 契约锁定了 `id="plugin.service.emby-next-gen"` 与 `version="12.4.24"`。如果 Kodi 同时启用了上游 `repository.emby.kodi` 仓库，Kodi 可能会自动将 YoEmby 覆盖升级到上游 `12.5.x`（触发强制清空视频/音乐库并重新同步）。安装 YoEmby 后请务必：
+> - 在 **YoEmby 插件信息页关闭「自动更新」**，或直接卸载/禁用 `repository.emby.kodi` 仓库；
+> - 也可在 **YoEmby 健康体检** 中查看只读防覆盖状态提示。
+
 ### 方式二：开发者本地校验与一键部署
 
 ```powershell
-# 运行守卫校验（版本锁、11 表契约、语法、上游 Diff 审计、145 项单元测试）
+# 运行守卫校验（版本锁、11 表契约、语法、上游 Diff 审计、160 项单元测试）
 python .\scripts\verify_guardrails.py
 
 # 打包并自动执行 ZIP 完整性与退役文件门禁校验
-python .\scripts\package_release.py --tag ce13
+python .\scripts\package_release.py --tag ce14
 
 # 通过打包+守卫校验并原子部署插件到 CoreELEC（自动轮转保留最近 5 份远端备份）
 .\scripts\deploy_to_ce.ps1
@@ -82,7 +88,7 @@ YoEmby/
 │   ├── package_release.py           # 确定性 ZIP 打包 + SHA-256 + 自动门禁核验
 │   ├── deploy_to_ce.ps1             # 打包校验 -> 停 Kodi -> 轮转备份 -> 原子部署 -> 启动
 │   └── inspect_ce.ps1               # 只读采集 CE 内存、数据库体积、最近日志与异常
-├── tests/                           # 145 项纯 Python 本地单元测试
+├── tests/                           # 160 项纯 Python 本地单元测试
 └── README.md
 ```
 

@@ -80,7 +80,7 @@ class API:
             self.DynamicListsRemoveFields += ("People",)
 
     def open_livestream(self, Id):
-        _, _, Payload = self.http.request("POST", f"Items/{Id}/PlaybackInfo", {'UserId': self.ServerData['UserId'], "IsPlayback": "true", "AutoOpenLiveStream": "true"}, {}, False, "", None, "")
+        _, _, Payload = self.http.request("POST", f"Items/{Id}/PlaybackInfo", {'UserId': self.ServerData['UserId'], "IsPlayback": "true", "AutoOpenLiveStream": "true", "DeviceProfile": {}}, {}, False, "", None, "") # [CE-OPT] Emby Server 4.11.0.19+ LiveTV compatibility
 
         if 'MediaSources' in Payload and Payload['MediaSources']:
             MediaSourceId = Payload['MediaSources'][0]['Id']

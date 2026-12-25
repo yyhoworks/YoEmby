@@ -70,6 +70,7 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
     emby_dbs = [db_files[sid] for sid in server_ids if db_files.get(sid)]
     video_db = db_files.get("video", "")
     tex_db = db_files.get("texture", "")
+    addon_db = db_files.get("addon", "")
     temp_dir = xbmcvfs.translatePath(utils_mod.FolderEmbyTemp)
     rollback_dir = xbmcvfs.translatePath("special://profile/addon_data/plugin.service.emby-next-gen/rollback/")
     thumbs_dir = xbmcvfs.translatePath(utils_mod.FolderUserdataThumbnails)
@@ -99,6 +100,7 @@ def open_maintenance_menu(utils_mod: Any, dbio_mod: Any) -> None:
             advancedsettings_path=adv_xml,
             guisettings_path=gui_xml,
             emby_db_paths=emby_dbs,
+            addon_db_path=addon_db,
         )
         return build_dashboard_data(snap), format_health_report(snap)
 

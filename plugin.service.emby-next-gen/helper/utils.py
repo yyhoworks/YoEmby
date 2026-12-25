@@ -291,6 +291,7 @@ LinkMusicVideos = True
 DebugLog = False
 SyncLockCondition = threading.Condition(threading.Lock())
 SyncLock = True
+SyncDateLock = threading.Lock() # [CE-OPT] Serialize syncdate/synctime writes against onSettingsChanged reload
 DatabaseFiles = {'texture': "", 'texture-version': 0, 'music': "", 'music-version': 0, 'video': "", 'video-version': 0, 'epg': "", 'epg-version': 0, 'tv': "", 'tv-version': 0, 'addon': "", 'addon-version': 0}
 Tos = "CS5, EF (Expedited Forwarding)"
 IconExtensions = ("jpg", "png", "gif", "webp", "apng", "avif", "svg", "ukn")
@@ -884,7 +885,10 @@ def convert_to_gmt(local_time):
     if local_time.endswith('Z'):
         local_time = local_time[:-1] + "+00:00"
 
-    dt = datetime.fromisoformat(local_time)
+    try: # [CE-OPT] Return empty string instead of crashing settings reload on malformed date/time
+        dt = datetime.fromisoformat(local_time)
+    except ValueError:
+        return ""
     utc_time = dt.astimezone(timezone.utc)
     return utc_time.strftime('%Y-%m-%dT%H:%M:%SZ')
 
@@ -1352,8 +1356,9 @@ def set_syncdate(TimeStampConvert):
 
         if isinstance(LocalTime, str) and len(LocalTime) >= 10:
             TimeStamp = datetime.fromisoformat(LocalTime)
-            set_settings("syncdate", TimeStamp.strftime('%Y-%m-%d'))
-            set_settings("synctime", TimeStamp.strftime('%H:%M'))
+            with SafeLock(SyncDateLock): # [CE-OPT] Avoid racing with monitor.settingschanged() reload
+                set_settings("syncdate", TimeStamp.strftime('%Y-%m-%d'))
+                set_settings("synctime", TimeStamp.strftime('%H:%M'))
 
 def load_settings_bool(setting):
     for _ in range(10):

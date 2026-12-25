@@ -1183,9 +1183,11 @@ class EmbyDatabase:
                     EmbyIds += (EmbyId,)
 
                 # Delete items by same folder
-                if not EmbyLibraryId: # only if not a complete library was removed
+                if not EmbyLibraryId and EmbyFolder[0]: # [CE-OPT] Escape SQLite LIKE wildcards and guard empty folder prefix
+                    Search = ce_db_opt.escape_like_prefix(EmbyFolder[0])
+
                     for Table in ("Movie", "Episode", "MusicVideo"):
-                        self.cursor.execute(f"SELECT EmbyId, KodiId, KodiFileId, EmbyPresentationKey, KodiPathId FROM {Table} WHERE EmbyFolder LIKE ?", (f"{EmbyFolder[0]}%",))
+                        self.cursor.execute(f"SELECT EmbyId, KodiId, KodiFileId, EmbyPresentationKey, KodiPathId FROM {Table} WHERE EmbyFolder LIKE ? ESCAPE '\\'", (Search,))
                         Datas = self.cursor.fetchall()
 
                         for Data in Datas:
@@ -1193,7 +1195,7 @@ class EmbyDatabase:
                                 RemoveItems += ({"Id": Data[0], "KodiItemId": Data[1], "KodiFileId": Data[2], "Type": Table, "PresentationUniqueKey": Data[3], "KodiParentId": None, "KodiPathId": Data[4], "ExtraType": "", "EmbyLinkedId": "", "LibraryIds": "", "Name": ""},)
                                 EmbyIds += (Data[0],)
 
-                    self.cursor.execute("SELECT EmbyId, KodiId, KodiFileId, EmbyPresentationKey, KodiPathId, EmbyExtraType FROM Video WHERE EmbyFolder LIKE ?", (f"{EmbyFolder[0]}%",))
+                    self.cursor.execute("SELECT EmbyId, KodiId, KodiFileId, EmbyPresentationKey, KodiPathId, EmbyExtraType FROM Video WHERE EmbyFolder LIKE ? ESCAPE '\\'", (Search,))
                     Datas = self.cursor.fetchall()
 
                     for Data in Datas:
@@ -1201,7 +1203,7 @@ class EmbyDatabase:
                             RemoveItems += ({"Id": Data[0], "KodiItemId": Data[1], "KodiFileId": Data[2], "Type": "Video", "PresentationUniqueKey": Data[3], "KodiParentId": None, "KodiPathId": Data[4], "ExtraType": Data[5], "EmbyLinkedId": "", "LibraryIds": "", "Name": ""},)
                             EmbyIds += (Data[0],)
 
-                    self.cursor.execute("SELECT EmbyId, KodiId, KodiPathId, LibraryIds, EmbyExtraType FROM Audio WHERE EmbyFolder LIKE ?", (f"{EmbyFolder[0]}%",))
+                    self.cursor.execute("SELECT EmbyId, KodiId, KodiPathId, LibraryIds, EmbyExtraType FROM Audio WHERE EmbyFolder LIKE ? ESCAPE '\\'", (Search,))
                     Datas = self.cursor.fetchall()
 
                     for Data in Datas:
@@ -1209,7 +1211,7 @@ class EmbyDatabase:
                             RemoveItems += ({"Id": Data[0], "KodiItemId": Data[1], "KodiFileId": None, "Type": "Audio", "PresentationUniqueKey": None, "KodiParentId": None, "KodiPathId": Data[2], "ExtraType": Data[4], "EmbyLinkedId": "", "LibraryIds": Data[3], "Name": ""},)
                             EmbyIds += (Data[0],)
 
-                    self.cursor.execute("SELECT EmbyId, EmbyPresentationKey, EmbyExtraType FROM Trailer WHERE EmbyFolder LIKE ?", (f"{EmbyFolder[0]}%",))
+                    self.cursor.execute("SELECT EmbyId, EmbyPresentationKey, EmbyExtraType FROM Trailer WHERE EmbyFolder LIKE ? ESCAPE '\\'", (Search,))
                     Datas = self.cursor.fetchall()
 
                     for Data in Datas:
@@ -1217,7 +1219,7 @@ class EmbyDatabase:
                             RemoveItems += ({"Id": Data[0], "KodiItemId": "", "KodiFileId": None, "Type": "Trailer", "PresentationUniqueKey": Data[1], "KodiParentId": None, "KodiPathId": "", "ExtraType": Data[2], "EmbyLinkedId": "", "LibraryIds": "", "Name": ""},)
                             EmbyIds += (Data[0],)
 
-                    self.cursor.execute("SELECT EmbyId, EmbyPresentationKey FROM PhotoAlbum WHERE EmbyFolder LIKE ?", (f"{EmbyFolder[0]}%",))
+                    self.cursor.execute("SELECT EmbyId, EmbyPresentationKey FROM PhotoAlbum WHERE EmbyFolder LIKE ? ESCAPE '\\'", (Search,))
                     Datas = self.cursor.fetchall()
 
                     for Data in Datas:
@@ -1225,7 +1227,7 @@ class EmbyDatabase:
                             RemoveItems += ({"Id": Data[0], "KodiItemId": "", "KodiFileId": None, "Type": "PhotoAlbum", "PresentationUniqueKey": Data[1], "KodiParentId": None, "KodiPathId": "", "ExtraType": "", "EmbyLinkedId": "", "LibraryIds": "", "Name": ""},)
                             EmbyIds += (Data[0],)
 
-                    self.cursor.execute("SELECT EmbyId, EmbyPresentationKey FROM Photo WHERE EmbyFolder LIKE ?", (f"{EmbyFolder[0]}%",))
+                    self.cursor.execute("SELECT EmbyId, EmbyPresentationKey FROM Photo WHERE EmbyFolder LIKE ? ESCAPE '\\'", (Search,))
                     Datas = self.cursor.fetchall()
 
                     for Data in Datas:
@@ -1552,9 +1554,8 @@ class EmbyDatabase:
         EmbyPresentationKey = self.cursor.fetchone()
         EmbyIdsData = ()
 
-        if EmbyPresentationKey:
-            self.cursor.execute("SELECT EmbyId FROM Episode WHERE EmbyPresentationKey LIKE ?", (f"{EmbyPresentationKey[0]}%",))
-            LocalEmbyIds = self.cursor.fetchall()
+        if EmbyPresentationKey and EmbyPresentationKey[0]: # [CE-OPT] Escape LIKE wildcards while keeping idx_ce_Episode_PresentationKey covering index
+            LocalEmbyIds = ce_db_opt.select_episode_ids_by_presentation_prefix(self.cursor, EmbyPresentationKey[0])
             PathData = ()
 
             for LocalEmbyId in LocalEmbyIds:
@@ -1571,9 +1572,8 @@ class EmbyDatabase:
         EmbyPresentationKey = self.cursor.fetchone()
         EmbyIdsData = ()
 
-        if EmbyPresentationKey:
-            self.cursor.execute("SELECT EmbyId FROM Episode WHERE EmbyPresentationKey LIKE ?", (f"{EmbyPresentationKey[0]}%",))
-            LocalEmbyIds = self.cursor.fetchall()
+        if EmbyPresentationKey and EmbyPresentationKey[0]: # [CE-OPT] Escape LIKE wildcards while keeping idx_ce_Episode_PresentationKey covering index
+            LocalEmbyIds = ce_db_opt.select_episode_ids_by_presentation_prefix(self.cursor, EmbyPresentationKey[0])
             PathData = ()
 
             for LocalEmbyId in LocalEmbyIds:
@@ -1989,7 +1989,6 @@ class EmbyDatabase:
         self.cursor.execute("DELETE FROM Subtitles WHERE EmbyId = ?", (EmbyId,))
 
     def add_streamdata(self, EmbyId, MediaSources):
-        self.remove_item_streaminfos(EmbyId)
         SQLData = ()
         SQLData1 = ()
         SQLData2 = ()
@@ -2006,6 +2005,11 @@ class EmbyDatabase:
 
             for SubtitleStream in MediaSource['KodiStreams']['Subtitle']:
                 SQLData3 += ((EmbyId, SubtitleStream['Index'], SubtitleStream['codec'], SubtitleStream['language'], SubtitleStream['DisplayTitle'], SubtitleStream['external']),)
+
+        if ce_db_opt.replace_streamdata_rows(self.cursor, EmbyId, SQLData, SQLData1, SQLData2, SQLData3): # [CE-OPT] Preserve healed Emby streams when incoming MediaSources has no A/V streams (#599)
+            return
+
+        self.remove_item_streaminfos(EmbyId)
 
         if SQLData:
             self.cursor.executemany("INSERT OR REPLACE INTO MediaSources (EmbyId, MediaSourceId, Path, Name, Size, IntroStart, IntroEnd, CreditsStart) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", SQLData)

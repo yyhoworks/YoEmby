@@ -176,6 +176,25 @@ def clear_schema_cache() -> None:
         _SCHEMA_CACHE.clear()
 
 
+def has_kodi_streamdetails(media_source: Any, video_db_version: int = 131) -> bool:
+    """Return True iff `media_source` carries at least one stream Kodi writes to `streamdetails`.
+
+    Prevents upstream #599 regressions where an unprobed STRM/ISO (or one carrying only
+    external sidecar subtitles on Kodi < 149) erases Kodi's playback-probed `streamdetails`.
+    """
+    if not isinstance(media_source, dict):
+        return False
+    ks = media_source.get("KodiStreams")
+    if not isinstance(ks, dict):
+        return False
+    if ks.get("Video") or ks.get("Audio"):
+        return True
+    subs = ks.get("Subtitle") or ()
+    if video_db_version >= 149:
+        return bool(subs)
+    return any(str(track.get("external", "0")) == "0" for track in subs if isinstance(track, dict))
+
+
 def write_avdvplus_streamdetails(
     cursor: Any,
     kodi_file_id: int,
@@ -198,7 +217,6 @@ def write_avdvplus_streamdetails(
     if not has_avdvplus_streamdetails_columns(cursor):
         return False
 
-    cursor.execute("DELETE FROM streamdetails WHERE idFile = ?", (kodi_file_id,))
     rows = []
 
     for track in videostream:
@@ -272,6 +290,7 @@ def write_avdvplus_streamdetails(
             )
 
     if rows:
+        cursor.execute("DELETE FROM streamdetails WHERE idFile = ?", (kodi_file_id,))
         cursor.executemany(
             "INSERT INTO streamdetails("
             "idFile, iStreamType, strVideoCodec, fVideoAspect, iVideoWidth, iVideoHeight, "

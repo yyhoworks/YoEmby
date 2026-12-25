@@ -296,10 +296,10 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
         Temp = Item['KodiPath'].rsplit(PathSeperator, 1)[1]
 
         if Item['Type'] == "Series":
-            Item['KodiPathParent'] = f"{Item['KodiPath'].replace(Temp, '')}"
+            Item['KodiPathParent'] = Item['KodiPath'][:len(Item['KodiPath']) - len(Temp)] # [CE-OPT] Slice trailing filename instead of replacing matching parent folder names
             Item['KodiPath'] += PathSeperator
         else:
-            Item['KodiPath'] = f"{Item['KodiPath'].replace(Temp, '')}"
+            Item['KodiPath'] = Item['KodiPath'][:len(Item['KodiPath']) - len(Temp)] # [CE-OPT] Slice trailing filename instead of replacing matching parent folder names
     else:
         if Item['Type'] == "Audio": # Do NOT use different pathes for Audio content, a Kodi audio scan would take very long -> Kodi audio scan does not respect the directory paramerter -> jsonrpc AudioLibrary.Scan
             if MediaSourcesLocal and "Id" in MediaSourcesLocal[0]:
@@ -1032,7 +1032,11 @@ def set_MusicVideoTracks(Item):
         if Track.isdigit():
             Item['IndexNumber'] = int(Track)  # remove leading zero e.g. 01
 
-def delete_ContentItemReferences(KodiItemId, KodiFileId, ExtraType, SQLs, KodiType, All):
+def has_incoming_kodi_streams(Item): # [CE-OPT] Guard against empty-stream sync wiping Kodi streamdetails (#599)
+    Sources = Item.get('MediaSources') or ()
+    return ce_stream_meta.has_kodi_streamdetails(Sources[0], utils.DatabaseFiles["video-version"]) if Sources else False
+
+def delete_ContentItemReferences(KodiItemId, KodiFileId, ExtraType, SQLs, KodiType, All, DeleteStreams=True):
     KodiLibraryTagIds = SQLs["emby"].get_KodiSpecialTagIds()
     SQLs["video"].delete_links_actors(KodiItemId, KodiType)
     SQLs["video"].delete_links_director(KodiItemId, KodiType)
@@ -1047,7 +1051,8 @@ def delete_ContentItemReferences(KodiItemId, KodiFileId, ExtraType, SQLs, KodiTy
     if All: # Delete Resumepoints
         SQLs["video"].delete_bookmark(KodiFileId, 1)
 
-    SQLs["video"].delete_streams(KodiFileId)
+    if DeleteStreams: # [CE-OPT] Preserve Kodi-probed streamdetails when Emby streams are empty (#599)
+        SQLs["video"].delete_streams(KodiFileId)
     SQLs["video"].delete_stacktimes(KodiFileId)
     SQLs["video"].delete_ratings(KodiItemId, KodiType)
     SQLs["video"].common_db.delete_artwork(KodiItemId, KodiType)

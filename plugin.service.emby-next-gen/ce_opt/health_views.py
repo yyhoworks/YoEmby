@@ -122,6 +122,7 @@ def format_health_report(report: dict[str, Any]) -> str:
         ]
 
     kt = report.get("kodi_tuning") or {}
+    next_sec = 4
     if kt.get("detected"):
         def_lbl = "默认" if zh else "Default"
         curl_txt = f"{kt['curl_timeout']}s" if kt.get("curl_timeout") is not None else def_lbl
@@ -130,12 +131,13 @@ def format_health_report(report: dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "[4] Kodi 播放缓冲与超时只读体检（不自动修改用户配置）"
+                f"[{next_sec}] Kodi 播放缓冲与超时只读体检（不自动修改用户配置）"
                 if zh
-                else "[4] Kodi Playback Cache & Timeout Check (Read-Only)",
+                else f"[{next_sec}] Kodi Playback Cache & Timeout Check (Read-Only)",
                 f"  curlclienttimeout : {curl_txt} | filecache: {cache_txt} | buffermode: {mode_txt}",
             ]
         )
+        next_sec += 1
         if kt.get("recommendations"):
             tag = "[建议]" if zh else "[Tip]"
             for rec in kt["recommendations"]:
@@ -145,6 +147,37 @@ def format_health_report(report: dict[str, Any]) -> str:
                 "  状态: 当前播放缓存与超时配置合理"
                 if zh
                 else "  Status: Playback cache and timeout settings look healthy"
+            )
+
+    ug = report.get("update_guard") or {}
+    if ug.get("detected"):
+        repos = list(ug.get("upstream_repos") or [])
+        repo_txt = ", ".join(repos) if repos else ("无" if zh else "None")
+        auto_lbl = (
+            ("已关闭" if ug.get("auto_update_disabled") else "未关闭")
+            if zh
+            else ("Disabled" if ug.get("auto_update_disabled") else "Allowed")
+        )
+        lines.extend(
+            [
+                "",
+                f"[{next_sec}] 插件防自动更新覆盖体检（只读）"
+                if zh
+                else f"[{next_sec}] Add-on Auto-Update Guard Check (Read-Only)",
+                (
+                    f"  已启用上游仓库 : {repo_txt} | YoEmby 自动更新: {auto_lbl}"
+                    if zh
+                    else f"  Upstream Repos : {repo_txt} | YoEmby Auto-Update: {auto_lbl}"
+                ),
+            ]
+        )
+        if ug.get("risk") and ug.get("recommendation"):
+            lines.append(f"  {'[警告]' if zh else '[Warn]'} {ug['recommendation']}")
+        else:
+            lines.append(
+                "  状态: 未检测到上游自动更新覆盖风险"
+                if zh
+                else "  Status: No upstream auto-update overwrite risk detected"
             )
     return "\n".join(lines)
 
@@ -190,6 +223,9 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
     kt = report.get("kodi_tuning") or {}
     kt_warnings = list(kt.get("warnings") or [])
     has_tuning_warn = len(kt_warnings) > 0
+    ug = report.get("update_guard") or {}
+    has_update_risk = bool(ug.get("risk"))
+    update_warn = str(ug.get("warning") or "")
 
     missing = int(edb.get("items_missing_videostreams", 0))
     healable = int(edb.get("items_healable_local", 0))
@@ -215,6 +251,7 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
         + (1 if has_rollback else 0)
         + (1 if has_orphan_thumbs else 0)
         + (1 if has_badge_backfill else 0)
+        + (1 if has_update_risk else 0)
         + (1 if idx_exp > 0 and not idx_ok else 0)
     )
 
@@ -337,10 +374,25 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
             f"待补存量徽标 {badge_cand:,} 条 · 已有 DV {dv_cnt} / 音频 {audio_cnt}",
             f"{badge_cand:,} legacy badges pending · DV {dv_cnt} / Audio {audio_cnt}",
         )
+        if has_update_risk:
+            opt_detail = f"{opt_detail} · {update_warn}"
         opt_badge = p(f"待补 {badge_cand}", f"{badge_cand} pending")
         opt_tone = "warn"
         opt_action_id = "backfill_avdvplus_badges"
         opt_action_label = p("按确定：一键增量补全存量徽标 ›", "OK: Backfill legacy avdvplus badges ›")
+    elif has_update_risk:
+        opt_detail = p(
+            f"{update_warn} · 请关闭自动更新或卸载上游源防误升 12.5",
+            f"{update_warn} · Disable auto-update or remove upstream repo",
+        )
+        opt_badge = p("防覆盖警告", "Update Risk")
+        opt_tone = "warn"
+        opt_action_id = "backfill_avdvplus_badges" if (ce_enabled and avdv) else ""
+        opt_action_label = (
+            p("按确定：深度扫描存量徽标 ›", "OK: Deep-scan legacy badges ›")
+            if (ce_enabled and avdv)
+            else ""
+        )
     else:
         opt_detail = (
             p(
@@ -537,13 +589,20 @@ def build_dashboard_data(report: dict[str, Any]) -> dict[str, Any]:
         },
         {
             "title": p("维护 4 · 查看完整原始体检文本", "Action 4 · View Full Text Report"),
-            "value": p("原始报告", "Raw Report"),
-            "detail": p(
-                f"含会话统计（跳过重写 {fp_skip} 次 · 合并刷新 {w_coal} 次）",
-                f"Session stats ({fp_skip} skips · {w_coal} refreshes coalesced)",
+            "value": p("防覆盖提示", "Update Risk") if has_update_risk else p("原始报告", "Raw Report"),
+            "detail": (
+                p(
+                    f"{update_warn} · 按确定查看防覆盖处理指引",
+                    f"{update_warn} · Press OK for protection steps",
+                )
+                if has_update_risk
+                else p(
+                    f"含会话统计（跳过重写 {fp_skip} 次 · 合并刷新 {w_coal} 次）",
+                    f"Session stats ({fp_skip} skips · {w_coal} refreshes coalesced)",
+                )
             ),
-            "badge": p("诊断详情", "Details"),
-            "tone": "info",
+            "badge": p("需处理", "Action") if has_update_risk else p("诊断详情", "Details"),
+            "tone": "warn" if has_update_risk else "info",
             "percent": 100,
             "action_id": "raw_report",
             "action_label": p("按确定：打开文本阅读器 ›", "OK: Open text viewer ›"),

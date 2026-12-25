@@ -54,7 +54,7 @@ class MusicVideo:
             KodiPathIdCurrent = KodiPathIds[Index]
             KodiFileIdCurrent = KodiFileIds[Index]
             EmbyMusicArtistIds, EmbyMusicGenreIds = self.set_metadata(UpdateItem, IncrementalSync)
-            common.delete_ContentItemReferences(KodiItemIdCurrent, KodiFileIdCurrent, UpdateItem.get('ExtraType', ""), self.SQLs, "musicvideo", False)
+            common.delete_ContentItemReferences(KodiItemIdCurrent, KodiFileIdCurrent, UpdateItem.get('ExtraType', ""), self.SQLs, "musicvideo", False, common.has_incoming_kodi_streams(UpdateItem)) # [CE-OPT] Preserve probed streamdetails on empty Emby streams (#599)
             common.set_path_filename(UpdateItem, self.Library.ServerData['ServerId'], None)
             common.set_multipart(UpdateItem, self.Library)
             common.update_downloaded_info(UpdateItem, self.SQLs, "musicvideo")

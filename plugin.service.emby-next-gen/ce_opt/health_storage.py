@@ -344,3 +344,104 @@ def safe_clear_rollback(rollback_dir: str | Path) -> tuple[bool, int]:
     freed = max(0, bytes_before - bytes_after)
     removed_all = (not p.exists()) or (files_after == 0 and bytes_after == 0)
     return removed_all, freed
+
+
+def inspect_addon_auto_update_risk(
+    addon_db_path: str | Path = "",
+    addon_id: str = "plugin.service.emby-next-gen",
+) -> dict[str, Any]:
+    """Read-only check of Kodi `Addons33.db` for upstream Emby repo auto-update overwrite risk.
+
+    Because YoEmby locks `id="plugin.service.emby-next-gen"` and `version="12.4.24"` to stay
+    compatible with YoPlayer, an enabled upstream repository (e.g. `repository.emby.kodi`)
+    can auto-upgrade YoEmby to upstream `12.5.x` and trigger a forced database reset unless
+    auto-updates are disabled for this addon (`updateRule == 1`) or the repo is removed.
+    """
+    p = i18n.pick
+    result: dict[str, Any] = {
+        "detected": False,
+        "risk": False,
+        "upstream_repos": [],
+        "addon_origin": "",
+        "auto_update_disabled": False,
+        "warning": "",
+        "recommendation": "",
+    }
+    if not addon_db_path or not os.path.isfile(addon_db_path):
+        return result
+
+    con = None
+    try:
+        con = _connect_ro(addon_db_path)
+        cur = con.cursor()
+        tables = {
+            str(r[0]).lower()
+            for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            if r and r[0]
+        }
+        if "installed" not in tables:
+            return result
+
+        result["detected"] = True
+        enabled_repos: set[str] = set()
+
+        for (rid,) in cur.execute(
+            "SELECT addonID FROM installed WHERE enabled = 1 "
+            "AND (LOWER(addonID) LIKE 'repository.emby%' OR LOWER(addonID) LIKE 'repository.e4kng%')"
+        ).fetchall():
+            if rid:
+                enabled_repos.add(str(rid))
+
+        if {"addons", "addonlinkrepo", "repo"} <= tables:
+            for (rid,) in cur.execute(
+                "SELECT DISTINCT r.addonID FROM addons a "
+                "JOIN addonlinkrepo al ON al.idAddon = a.id "
+                "JOIN repo r ON r.id = al.idRepo "
+                "JOIN installed i ON i.addonID = r.addonID AND i.enabled = 1 "
+                "WHERE a.addonID = ?",
+                (addon_id,),
+            ).fetchall():
+                if rid:
+                    enabled_repos.add(str(rid))
+
+        origin_row = cur.execute(
+            "SELECT origin FROM installed WHERE addonID = ? ORDER BY id DESC LIMIT 1",
+            (addon_id,),
+        ).fetchone()
+        if origin_row and origin_row[0]:
+            result["addon_origin"] = str(origin_row[0])
+
+        if "update_rules" in tables:
+            rule_rows = cur.execute(
+                "SELECT updateRule FROM update_rules WHERE addonID = ?",
+                (addon_id,),
+            ).fetchall()
+            result["auto_update_disabled"] = any(
+                _safe_int_text(r[0]) == 1 for r in rule_rows if r
+            )
+
+        repos_sorted = sorted(enabled_repos)
+        result["upstream_repos"] = repos_sorted
+        origin_low = result["addon_origin"].strip().lower()
+        matching_repos = [r for r in repos_sorted if origin_low and r.lower() == origin_low]
+        if matching_repos and not result["auto_update_disabled"]:
+            repo_txt = ", ".join(matching_repos)
+            result["risk"] = True
+            result["warning"] = p(
+                f"已启用同源上游仓库 ({repo_txt}) 且未关闭自动更新",
+                f"Origin repo enabled ({repo_txt}) without auto-update lock",
+            )
+            result["recommendation"] = p(
+                f"检测到 YoEmby 来源仓库 {repo_txt} 处于启用状态且未关闭自动更新，Kodi 可能自动升至上游 12.5.x 覆盖 YoEmby 并触发清库；请在 Kodi 插件信息页关闭「自动更新」或卸载上游仓库。",
+                f"Enabled origin repo ({repo_txt}) with auto-update allowed can overwrite YoEmby 12.4.24 with upstream 12.5.x and force a DB reset. Disable Auto-update on YoEmby's Add-on Info page or uninstall the upstream repo.",
+            )
+    except sqlite3.Error:
+        return result
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    return result

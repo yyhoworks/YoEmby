@@ -47,6 +47,7 @@ def collect_health_report(
     advancedsettings_path: str | Path = "",
     guisettings_path: str | Path = "",
     emby_db_paths: Sequence[str | Path] | None = None,
+    addon_db_path: str | Path = "",
 ) -> dict[str, Any]:
     """Collect a structured, read-only health snapshot of YoEmby on CoreELEC."""
     db_paths = _normalize_emby_db_paths(emby_db_path, emby_db_paths)
@@ -61,6 +62,7 @@ def collect_health_report(
         "emby_db": {},
         "video_db": {},
         "kodi_tuning": health_storage.inspect_kodi_playback_tuning(advancedsettings_path, guisettings_path),
+        "update_guard": health_storage.inspect_addon_auto_update_risk(addon_db_path),
     }
 
     temp_sz, temp_cnt = health_storage._dir_size_and_count(temp_dir)

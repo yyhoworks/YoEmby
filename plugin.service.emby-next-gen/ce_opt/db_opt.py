@@ -7,7 +7,7 @@ Strictly respects AGENTS.md YoPlayer DB schema contract:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
 from . import config
 
@@ -83,3 +83,101 @@ def drop_emby_indexes(cursor: Any) -> None:
             cursor.execute(f"DROP INDEX IF EXISTS {name}")
         except Exception:
             pass
+
+
+def escape_like_prefix(prefix: str) -> str:
+    """Escape SQLite LIKE wildcards (`\\`, `_`, `%`) and append a trailing `%`."""
+    escaped = str(prefix).replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%")
+    return f"{escaped}%"
+
+
+def select_episode_ids_by_presentation_prefix(cursor: Any, prefix: str) -> list[tuple[Any, ...]]:
+    """Query Episode EmbyIds by PresentationKey prefix using the covering index safely.
+
+    SQLite disables B-tree index usage for a standalone `LIKE ? ESCAPE '\\'`. Combining
+    an unescaped `LIKE ?` (which activates `idx_ce_Episode_PresentationKey`) with a second
+    `LIKE ? ESCAPE '\\'` predicate preserves the 33.6x covering-index speedup while
+    matching literal `_`, `%`, and `\\` characters accurately under `COLLATE NOCASE`.
+    """
+    if not prefix:
+        return []
+    raw_pattern = f"{prefix}%"
+    escaped_pattern = escape_like_prefix(prefix)
+    cursor.execute(
+        "SELECT EmbyId FROM Episode WHERE EmbyPresentationKey LIKE ? AND EmbyPresentationKey LIKE ? ESCAPE '\\'",
+        (raw_pattern, escaped_pattern),
+    )
+    return list(cursor.fetchall())
+
+
+def replace_streamdata_rows(
+    cursor: Any,
+    emby_id: Any,
+    media_sources_rows: Sequence[tuple[Any, ...]],
+    video_rows: Sequence[tuple[Any, ...]],
+    audio_rows: Sequence[tuple[Any, ...]],
+    subtitle_rows: Sequence[tuple[Any, ...]],
+) -> bool:
+    """Update `MediaSources` and stream tables while preserving healed STRM streams (#599).
+
+    Returns True when handled, or False when `ce_enabled` is off so upstream fallback runs.
+    """
+    if not config.is_enabled("ce_enabled"):
+        return False
+
+    cursor.execute("DELETE FROM MediaSources WHERE EmbyId = ?", (emby_id,))
+    if media_sources_rows:
+        cursor.executemany(
+            "INSERT OR REPLACE INTO MediaSources (EmbyId, MediaSourceId, Path, Name, Size, IntroStart, IntroEnd, CreditsStart) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            media_sources_rows,
+        )
+
+    has_av = bool(video_rows or audio_rows)
+    if has_av:
+        cursor.execute("DELETE FROM VideoStreams WHERE EmbyId = ?", (emby_id,))
+        cursor.execute("DELETE FROM AudioStreams WHERE EmbyId = ?", (emby_id,))
+        cursor.execute("DELETE FROM Subtitles WHERE EmbyId = ?", (emby_id,))
+        if video_rows:
+            cursor.executemany(
+                "INSERT OR REPLACE INTO VideoStreams (EmbyId, StreamIndex, Codec, BitRate, Width) VALUES (?, ?, ?, ?, ?)",
+                video_rows,
+            )
+        if audio_rows:
+            cursor.executemany(
+                "INSERT OR REPLACE INTO AudioStreams (EmbyId, StreamIndex, DisplayTitle, Codec, BitRate) VALUES (?, ?, ?, ?, ?)",
+                audio_rows,
+            )
+        if subtitle_rows:
+            cursor.executemany(
+                "INSERT OR REPLACE INTO Subtitles (EmbyId, StreamIndex, Codec, Language, DisplayTitle, External) VALUES (?, ?, ?, ?, ?, ?)",
+                subtitle_rows,
+            )
+        return True
+
+    # Incoming MediaSources carried no probed Video/Audio streams (e.g. unprobed STRM/ISO).
+    # Keep existing healed VideoStreams/AudioStreams intact; only refresh Subtitles when
+    # the item has no existing A/V stream rows (or has no existing subtitle rows).
+    has_existing_av = (
+        cursor.execute("SELECT 1 FROM VideoStreams WHERE EmbyId = ? LIMIT 1", (emby_id,)).fetchone()
+        is not None
+        or cursor.execute("SELECT 1 FROM AudioStreams WHERE EmbyId = ? LIMIT 1", (emby_id,)).fetchone()
+        is not None
+    )
+    if not has_existing_av:
+        cursor.execute("DELETE FROM Subtitles WHERE EmbyId = ?", (emby_id,))
+        if subtitle_rows:
+            cursor.executemany(
+                "INSERT OR REPLACE INTO Subtitles (EmbyId, StreamIndex, Codec, Language, DisplayTitle, External) VALUES (?, ?, ?, ?, ?, ?)",
+                subtitle_rows,
+            )
+    elif subtitle_rows:
+        has_existing_subs = (
+            cursor.execute("SELECT 1 FROM Subtitles WHERE EmbyId = ? LIMIT 1", (emby_id,)).fetchone()
+            is not None
+        )
+        if not has_existing_subs:
+            cursor.executemany(
+                "INSERT OR REPLACE INTO Subtitles (EmbyId, StreamIndex, Codec, Language, DisplayTitle, External) VALUES (?, ?, ?, ?, ?, ?)",
+                subtitle_rows,
+            )
+    return True
